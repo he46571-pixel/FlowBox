@@ -50,7 +50,7 @@ FlowBox 是以 **Kotlin + Jetpack Compose** 打造的原生 Android 應用程式
 
 ## 介面與功能頁面逐一詳解
 
-> 以下介面圖為 **Stitch UI 設計預覽（Design Mockups）**；v1.0.13 實機版本已進一步升級為「5 大分頁懸浮快捷選單」與手動「解析影片」流程。
+> 以下介面預覽已依 **FlowBox v1.0.13** 實際介面架構同步更新（包含右下角懸浮球、5 大分頁懸浮快捷選單、16 線程 `aria2c`、無干擾手動嗅探與三區手勢播放器）。
 
 ### 4 套毛玻璃主題一覽
 
@@ -60,7 +60,12 @@ FlowBox 是以 **Kotlin + Jetpack Compose** 打造的原生 Android 應用程式
 
 ### 1. 懸浮快捷選單（全域導覽核心）
 
-<!-- 截圖槽位：docs/screenshots/01-floating-menu.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/floating-menu.png" width="230" alt="Floating Quick Menu" />
+</td>
+<td valign="top">
 
 FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手可拖曳的毛玻璃懸浮球＋兩段式分類快捷選單**作為全 App 的中樞神經：
 
@@ -72,6 +77,10 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
   - **系統設定**：開啟 `Theme Studio` 外觀、下載執行緒與引擎更新頁。
   - **解析影片**：於瀏覽分頁手動觸發當前頁面的影音串流偵測與下載抽屜。
 - **左右滑動切頁**：在空白區塊左右滑動即可順暢切換主分頁，單手操作無死角。
+
+</td>
+</tr>
+</table>
 
 ---
 

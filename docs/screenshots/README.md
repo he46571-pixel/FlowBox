@@ -1,9 +1,10 @@
 # 展示介面圖片說明 / Screenshots Guide
 
-本資料夾已收錄 **10 張 FlowBox Stitch UI 設計預覽圖**，並於專案首頁 [README.md](../../README.md) 直接引用顯示：
+本資料夾已收錄 **11 張 FlowBox v1.0.13 介面預覽圖**，並於專案首頁 [README.md](../../README.md) 直接引用顯示：
 
 | 檔名 | 對應介面／主題說明 |
 | --- | --- |
+| `floating-menu.png` | 兩段式懸浮快捷選單（5 大主分頁 ＋ 5 顆附加功能膠囊，含「解析影片」） |
 | `style-a-obsidian.png` | 主題展示：深色 Obsidian（下載管理分頁） |
 | `style-b-porcelain.png` | 主題展示：淺色 Porcelain |
 | `style-c-milktea.png` | 主題展示：奶茶色 Milk Tea |
