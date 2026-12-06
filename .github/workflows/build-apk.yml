@@ -1,0 +1,153 @@
+name: Build & Verify FlowBox APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flowbox-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test & Build Debug/Release APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle & cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Grant execute permission to gradlew
+        run: chmod +x ./gradlew
+
+      - name: Prepare optional release signing keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/flowbox-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "keystore_file=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing keystore prepared."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; building unsigned release APK."
+          fi
+
+      - name: Run unit tests and assemble Debug & Release APKs
+        env:
+          KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_file }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+
+      - name: Clean up temporary keystore
+        if: always() && steps.signing.outputs.keystore_file != ''
+        run: rm -f "${{ steps.signing.outputs.keystore_file }}"
+
+      - name: Inspect built APK artifacts
+        run: |
+          ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowbox-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowbox-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload unit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowbox-unit-test-reports
+          path: '**/build/reports/tests/testDebugUnitTest/'
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Prepare GitHub Release APK assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: release_assets
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          VER="${TAG_NAME#v}"
+          ASSET_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSET_DIR"
+
+          DEBUG_APK="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          cp "$DEBUG_APK" "$ASSET_DIR/FlowBox-${VER}-debug.apk"
+
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "$ASSET_DIR/FlowBox-${VER}-release-signed.apk"
+          else
+            UNSIGNED_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
+            cp "$UNSIGNED_APK" "$ASSET_DIR/FlowBox-${VER}-release-unsigned.apk"
+          fi
+
+          NOTES_FILE="RELEASE_NOTES_${TAG_NAME}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          else
+            echo "notes_file=" >> "$GITHUB_OUTPUT"
+          fi
+          ls -lh "$ASSET_DIR"
+
+      - name: Publish GitHub Release with release notes
+        if: startsWith(github.ref, 'refs/tags/v') && steps.release_assets.outputs.notes_file != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "FlowBox ${GITHUB_REF_NAME}"
+          body_path: ${{ steps.release_assets.outputs.notes_file }}
+          files: ${{ runner.temp }}/release-assets/*.apk
+
+      - name: Publish GitHub Release with generated notes
+        if: startsWith(github.ref, 'refs/tags/v') && steps.release_assets.outputs.notes_file == ''
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "FlowBox ${GITHUB_REF_NAME}"
+          generate_release_notes: true
+          files: ${{ runner.temp }}/release-assets/*.apk

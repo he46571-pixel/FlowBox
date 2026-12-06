@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FlowBox</string>
+    <string name="tab_downloads">下載</string>
+    <string name="tab_browser">瀏覽器</string>
+    <string name="tab_files">檔案</string>
+    <string name="tab_cloud">雲端</string>
+</resources>

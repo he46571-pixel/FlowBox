@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- User external storage (for local file manager sharing & external VLC handoff) -->
+    <external-path name="external_files" path="." />
+    <!-- App-scoped external downloads directory -->
+    <external-files-path name="app_external_files" path="." />
+    <!-- Scoped fallback download folder only (never expose entire internal files/ or cache/ roots) -->
+    <files-path name="flowbox_downloads" path="FlowBox/" />
+</paths>

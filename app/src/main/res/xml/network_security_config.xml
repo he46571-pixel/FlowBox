@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android <domain-config> does not support CIDR IP ranges (192.168.0.0/16,
+        10.0.0.0/8, 172.16.0.0/12). Permit cleartext at the manifest config layer
+        so private LAN NAS/WebDAV IPs and loopback streaming can connect, while
+        FlowBox HTTP/WebDAV clients enforce strict cleartext blocking and strict
+        system CA verification for all non-LAN public internet hosts.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
