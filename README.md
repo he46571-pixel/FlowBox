@@ -50,7 +50,13 @@ FlowBox 是以 **Kotlin + Jetpack Compose** 打造的原生 Android 應用程式
 
 ## 介面與功能頁面逐一詳解
 
-> 若想補充實機展示截圖，請參考 [docs/screenshots/README.md](docs/screenshots/README.md) 放置對應圖檔，本節會自動顯示畫面預覽。
+> 以下介面圖為 **Stitch UI 設計預覽（Design Mockups）**；v1.0.13 實機版本已進一步升級為「5 大分頁懸浮快捷選單」與手動「解析影片」流程。
+
+### 4 套毛玻璃主題一覽
+
+| 深色 Obsidian | 淺色 Porcelain | 奶茶色 Milk Tea | 抹茶色 Matcha |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/style-a-obsidian.png" width="190" alt="Obsidian Theme" /> | <img src="docs/screenshots/style-b-porcelain.png" width="190" alt="Porcelain Theme" /> | <img src="docs/screenshots/style-c-milktea.png" width="190" alt="Milk Tea Theme" /> | <img src="docs/screenshots/style-d-matcha.png" width="190" alt="Matcha Theme" /> |
 
 ### 1. 懸浮快捷選單（全域導覽核心）
 
@@ -85,7 +91,12 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
 
 ### 3. 下載管理分頁（`下載`）
 
-<!-- 截圖槽位：docs/screenshots/03-downloads-tab.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/format-sheet.png" width="230" alt="Download Format BottomSheet" />
+</td>
+<td valign="top">
 
 整合 **`yt-dlp` + `FFmpeg` + `aria2c` + `libtorrent4j`** 的雙引擎任務中心：
 
@@ -100,11 +111,20 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
   - 採用頭尾分片優先的順序下載策略，緩衝達門檻即顯示「**立即播放**」，下載完成後可設定自動停止做種以節省電量與流量。
 - **多種觸發入口**：支援系統 Share Sheet 一鍵分享直達、剪貼簿連結偵測、播放清單批次勾選，以及即時顯示「已更新進度／總容量／當前速率」。
 
+</td>
+</tr>
+</table>
+
 ---
 
 ### 4. 嗅探瀏覽器分頁（`瀏覽器`）
 
-<!-- 截圖槽位：docs/screenshots/04-browser-tab.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/browser-sniffer.png" width="230" alt="Sniffer Browser" />
+</td>
+<td valign="top">
 
 強調乾淨版面、隱私保護與低干擾操控的內建行動瀏覽器：
 
@@ -115,11 +135,20 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
   - 針對設定了較大系統字級或顯示縮放的手機，自動套用 `textZoom` 補償與可視寬度溢出檢查（`scrollWidth > clientWidth` 自動等比縮放），保留手動雙指縮放自由度的同時防止網頁破版與右側裁切。
 - **加密 Cookie 連動**：登入會員站點後，可選擇將目前工作階段 Cookie 經由 Android Keystore / `EncryptedSharedPreferences` 加密保存，供授權站點的高畫質串流解析使用。
 
+</td>
+</tr>
+</table>
+
 ---
 
 ### 5. 內建手勢與全螢幕播放器
 
-<!-- 截圖槽位：docs/screenshots/05-fullscreen-player.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/player.png" width="230" alt="Gesture Fullscreen Player" />
+</td>
+<td valign="top">
 
 無論是本機影片、BT 邊下邊播、雲端／NAS 串流，或是網頁內的 HTML5 `<video>`（包含跨網域 `iframe` 與 **Shadow DOM** 內的播放器），皆可套用統一手勢體驗：
 
@@ -132,11 +161,20 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
   - 支援橫滑精準快轉／倒退、長按畫面 **2.0x** 倍速播放、**`0.5x – 3.0x`** 調速、音軌與字幕切換、記憶上次播放進度。
 - **背景與外部連動**：內建 `MediaSessionService` 支援背景音訊播放與鎖屏控制，亦可一鍵外開 **VLC** 或 **MX Player**。
 
+</td>
+</tr>
+</table>
+
 ---
 
 ### 6. 檔案管理分頁（`檔案`）
 
-<!-- 截圖槽位：docs/screenshots/06-files-tab.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/files-manager.png" width="230" alt="Files Manager" />
+</td>
+<td valign="top">
 
 一站式整理已下載媒體與本機資料夾：
 
@@ -145,11 +183,20 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
 - **安全壓縮檔檢視（`zip4j`）**：支援在不解壓狀態下預覽 ZIP 內容，解壓縮過程強制驗證路徑邊界以防禦 Zip Slip 路徑遍歷攻擊。
 - **影音輕處理工具箱（Media3 Transformer + FFmpeg）**：免開電腦即可一鍵提取 `MP3` / `M4A` 純音訊、進行快速片段裁剪，或轉碼壓縮為 `720p` / `1080p` 方便即時通訊軟體分享。
 
+</td>
+</tr>
+</table>
+
 ---
 
 ### 7. 雲端與 NAS 串流分頁（`雲端`）
 
-<!-- 截圖槽位：docs/screenshots/07-cloud-nas-tab.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/cloud-streaming.png" width="230" alt="Cloud & NAS Streaming" />
+</td>
+<td valign="top">
 
 專為擁有個人雲端或 Home Lab NAS 的使用者打造：
 
@@ -160,11 +207,20 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
 - **安全本地串流代理（`NanoHTTPD`）**：建立僅綁定 `127.0.0.1` 且每次會話要求隨機 Token 驗證的 HTTP Range 代理伺服器，讓 NAS 或 Google Drive 上的大型影片能直接交由播放器流暢拖曳播放。
 - **智慧排程與雙重校驗自動歸檔**：支援「僅在充電＋Wi-Fi 時執行（`WorkManager`）」背景排程，並可設定下載完成後自動上傳歸檔至指定雲端／NAS 資料夾；僅在遠端檔案大小與 `stat` 雙重校驗成功後，才依設定清理本機複本。
 
+</td>
+</tr>
+</table>
+
 ---
 
 ### 8. 設定與外觀中心（`Theme Studio`）
 
-<!-- 截圖槽位：docs/screenshots/08-theme-studio.png -->
+<table>
+<tr>
+<td width="250" valign="top">
+<img src="docs/screenshots/theme-settings.png" width="230" alt="Theme Studio Settings" />
+</td>
+<td valign="top">
 
 於懸浮快捷選單點擊「**系統設定**」進入個人化與核心維護中心：
 
@@ -178,6 +234,10 @@ FlowBox 捨棄佔據螢幕空間的傳統底部固定工具列，改以**單手�
 | **抹茶色 Matcha** | 清新京都晶透（自然舒壓風） | `#EFF4EE` / 抹茶綠 `#5E8B64` ＋ 嫩芽綠 `#95C09A` | 液態水波膠囊 (`LIQUID_WAVE`) |
 
 - **下載與系統維護**：可設定毛玻璃模糊強度、下載並行執行緒數（1–16）、下載完成後行為，並提供「**一鍵更新 `yt-dlp` 核心（Nightly 通道）**」按鈕。
+
+</td>
+</tr>
+</table>
 
 ---
 
