@@ -31,7 +31,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -301,8 +304,9 @@ class YtDlpEngine internal constructor(
         customHeaders: Map<String, String> = emptyMap(),
     ): Result<MediaInfo> =
         withContext(Dispatchers.IO) {
-            val safeUrl = runCatching { DownloadSecuritySanitizer.validateHttpOrHttpsUrl(url) }
+            val rawSafeUrl = runCatching { DownloadSecuritySanitizer.validateHttpOrHttpsUrl(url) }
                 .getOrElse { return@withContext Result.failure(it) }
+            val safeUrl = normalizePlatformUrl(rawSafeUrl)
             ensureInitialized().getOrElse { return@withContext Result.failure(it) }
 
             val cookieBundle = prepareCookieBundle(safeUrl, cookieHeader)
@@ -319,9 +323,28 @@ class YtDlpEngine internal constructor(
                     preferredClient = cachedClient,
                 )
 
-                autoUpdater.runWithAutoUpdateRetry {
+                val primaryResult = autoUpdater.runWithAutoUpdateRetry {
                     executeAnalyzeOnce(safeUrl, cookieBundle, plans, customHeaders)
                 }
+                if (primaryResult.isSuccess) {
+                    return@withContext primaryResult
+                }
+                val directFallback = tryDirectPlatformFallback(safeUrl, cookieBundle.cookieHeader)
+                if (directFallback != null) {
+                    return@withContext Result.success(
+                        MediaInfo(
+                            url = safeUrl,
+                            title = directFallback.title,
+                            uploader = directFallback.uploader,
+                            durationSeconds = directFallback.durationSeconds,
+                            thumbnailUrl = directFallback.thumbnailUrl,
+                            sourceType = SourceClassifier.classifySourceType(safeUrl),
+                            availableFormats = MediaFormatOption.DEFAULT_QUICK_PRESETS,
+                            subtitleLanguages = emptyList(),
+                        ),
+                    )
+                }
+                primaryResult
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -366,8 +389,9 @@ class YtDlpEngine internal constructor(
         } else {
             rawUrl
         }
-        val safeUrl = runCatching { DownloadSecuritySanitizer.validateHttpOrHttpsUrl(targetUrl) }
+        val rawSafeUrl = runCatching { DownloadSecuritySanitizer.validateHttpOrHttpsUrl(targetUrl) }
             .getOrElse { return@withContext Result.failure(it) }
+        val safeUrl = normalizePlatformUrl(rawSafeUrl)
         ensureInitialized().getOrElse { return@withContext Result.failure(it) }
 
         val cookieBundle = prepareCookieBundle(safeUrl, cookieHeader)
@@ -383,9 +407,23 @@ class YtDlpEngine internal constructor(
                 hasCookies = hasCookies,
                 preferredClient = cachedClient,
             )
-            autoUpdater.runWithAutoUpdateRetry {
+            val primary = autoUpdater.runWithAutoUpdateRetry {
                 resolvePlayableStreamOnce(safeUrl, cookieBundle, plans)
             }
+            if (primary.isSuccess) return@withContext primary
+            val directFallback = tryDirectPlatformFallback(safeUrl, cookieBundle.cookieHeader)
+            if (directFallback != null) {
+                return@withContext Result.success(
+                    PlayableStreamResolution(
+                        streamUrl = directFallback.streamUrl,
+                        title = directFallback.title,
+                        thumbnailUrl = directFallback.thumbnailUrl,
+                        durationMs = (directFallback.durationSeconds ?: 0L) * 1000L,
+                        httpHeaders = directFallback.httpHeaders,
+                    ),
+                )
+            }
+            primary
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -445,10 +483,11 @@ class YtDlpEngine internal constructor(
     ): Result<File> = withContext(Dispatchers.IO) {
         val rawSafeUrl = runCatching { DownloadSecuritySanitizer.validateHttpOrHttpsUrl(request.url) }
             .getOrElse { return@withContext Result.failure(it) }
-        val safeUrl = if (SourceClassifier.hasVideoAndPlaylistParams(rawSafeUrl)) {
-            SourceClassifier.stripListParameter(rawSafeUrl)
+        val normalizedInputUrl = normalizePlatformUrl(rawSafeUrl)
+        val safeUrl = if (SourceClassifier.hasVideoAndPlaylistParams(normalizedInputUrl)) {
+            SourceClassifier.stripListParameter(normalizedInputUrl)
         } else {
-            rawSafeUrl
+            normalizedInputUrl
         }
         ensureInitialized().getOrElse { return@withContext Result.failure(it) }
         outputDirectory.mkdirs()
@@ -689,7 +728,25 @@ class YtDlpEngine internal constructor(
                 return Result.failure(IllegalStateException(extractFriendlyYtDlpError(finalErr), finalErr))
             }
 
-            autoUpdater.runWithAutoUpdateRetry { runDownloadAttempt() }
+            val primaryResult = autoUpdater.runWithAutoUpdateRetry { runDownloadAttempt() }
+            if (primaryResult.isSuccess) {
+                return@withContext primaryResult
+            }
+            val directFallback = tryDirectPlatformFallback(safeUrl, cookieBundle.cookieHeader)
+            if (directFallback != null) {
+                val directDownload = downloadDirectFallbackStream(
+                    taskId = taskId,
+                    fallback = directFallback,
+                    requestedTitle = request.title,
+                    outputDirectory = outputDirectory,
+                    pausedForWifi = pausedForWifi,
+                    onProgress = onProgress,
+                )
+                if (directDownload.isSuccess) {
+                    return@withContext directDownload
+                }
+            }
+            primaryResult
         } catch (ce: CancellationException) {
             cancelOrPause(taskId)
             throw ce
@@ -916,6 +973,15 @@ class YtDlpEngine internal constructor(
                 request.addOption("--add-header", "Cookie:${cookieBundle.cookieHeader}")
             }
         }
+        if (SourceClassifier.isBilibiliUrl(safeUrl)) {
+            request.addOption("--user-agent", DESKTOP_BROWSER_UA)
+            request.addOption("--referer", "https://www.bilibili.com/")
+            request.addOption("--add-header", "Accept-Language:zh-CN,zh;q=0.9,en;q=0.8")
+        } else if (SourceClassifier.isFacebookUrl(safeUrl)) {
+            request.addOption("--user-agent", DESKTOP_BROWSER_UA)
+            request.addOption("--referer", "https://www.facebook.com/")
+            request.addOption("--add-header", "Accept-Language:zh-TW,zh;q=0.9,en;q=0.8")
+        }
         applyCustomHeadersToYtRequest(request, safeUrl, customHeaders)
     }
 
@@ -925,9 +991,17 @@ class YtDlpEngine internal constructor(
         customHeaders: Map<String, String>,
     ) {
         if (customHeaders.isEmpty()) return
+        val overridePlatformUa = SourceClassifier.isYouTubeUrl(safeUrl) ||
+            SourceClassifier.isBilibiliUrl(safeUrl) ||
+            SourceClassifier.isFacebookUrl(safeUrl)
+        val overridePlatformReferer = SourceClassifier.isBilibiliUrl(safeUrl) ||
+            SourceClassifier.isFacebookUrl(safeUrl)
         customHeaders.forEach { (key, value) ->
             if (key.equals("Cookie", ignoreCase = true)) return@forEach
-            if (key.equals("User-Agent", ignoreCase = true) && SourceClassifier.isYouTubeUrl(safeUrl)) {
+            if (key.equals("User-Agent", ignoreCase = true) && overridePlatformUa) {
+                return@forEach
+            }
+            if (key.equals("Referer", ignoreCase = true) && overridePlatformReferer) {
                 return@forEach
             }
             DownloadSecuritySanitizer.sanitizeHeaderPair(key, value)?.let { (k, v) ->
@@ -1290,7 +1364,341 @@ class YtDlpEngine internal constructor(
         private val aria2SpeedRegex = Regex("""DL:\s*([\d.]+)\s*(GiB|MiB|KiB|B|GB|MB|KB)""", RegexOption.IGNORE_CASE)
         private val totalRegex = Regex("""of\s+~?\s*([\d.]+)\s*(GiB|MiB|KiB|B|GB|MB|KB)""", RegexOption.IGNORE_CASE)
         private val aria2ProgressRegex = Regex("""[\d.]+\s*(?:GiB|MiB|KiB|B|GB|MB|KB)/([\d.]+)\s*(GiB|MiB|KiB|B|GB|MB|KB)\((\d{1,3})%\)""", RegexOption.IGNORE_CASE)
+        private const val DESKTOP_BROWSER_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val controlCharsRegex = Regex("[\r\n\t\u0000]")
+
+        private data class DirectFallbackResult(
+            val title: String,
+            val uploader: String?,
+            val thumbnailUrl: String?,
+            val durationSeconds: Long?,
+            val streamUrl: String,
+            val httpHeaders: Map<String, String>,
+        )
+
+        private fun normalizePlatformUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            val host = SourceClassifier.extractHost(trimmed)?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                SourceClassifier.isBilibiliUrl(trimmed) -> normalizeBilibiliUrl(trimmed, host)
+                SourceClassifier.isFacebookUrl(trimmed) -> normalizeFacebookUrl(trimmed, host)
+                else -> trimmed
+            }
+        }
+
+        private fun normalizeBilibiliUrl(url: String, host: String): String {
+            var current = url
+            if (host == "b23.tv") {
+                current = followRedirectsWithDesktopUa(
+                    startUrl = url,
+                    acceptLanguage = "zh-CN,zh;q=0.9,en;q=0.8",
+                    rejectPattern = "/en",
+                )
+            }
+            val parsed = runCatching { URI(current) }.getOrNull() ?: return current
+            val curHost = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+            val path = parsed.path.orEmpty()
+            if (curHost == "m.bilibili.com" && (path.startsWith("/video/") || path.startsWith("/bangumi/"))) {
+                val cleanQuery = parsed.rawQuery?.split('&')
+                    ?.filter { it.startsWith("p=", ignoreCase = true) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.joinToString("&")
+                return URI(
+                    parsed.scheme ?: "https",
+                    parsed.userInfo,
+                    "www.bilibili.com",
+                    parsed.port,
+                    path,
+                    cleanQuery,
+                    null,
+                ).toString()
+            }
+            return current
+        }
+
+        private fun normalizeFacebookUrl(url: String, host: String): String {
+            var current = url
+            if (host == "fb.watch" || url.contains("/share/r/", true) || url.contains("/share/v/", true) || url.contains("/share/p/", true)) {
+                current = followRedirectsWithDesktopUa(
+                    startUrl = url,
+                    acceptLanguage = "zh-TW,zh;q=0.9,en;q=0.8",
+                    rejectPattern = "/login",
+                )
+            }
+            val parsed = runCatching { URI(current) }.getOrNull() ?: return current
+            val curHost = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+            if (curHost in setOf("m.facebook.com", "mbasic.facebook.com", "web.facebook.com", "l.facebook.com")) {
+                return URI(
+                    parsed.scheme ?: "https",
+                    parsed.userInfo,
+                    "www.facebook.com",
+                    parsed.port,
+                    parsed.path,
+                    parsed.rawQuery,
+                    null,
+                ).toString()
+            }
+            return current
+        }
+
+        private fun followRedirectsWithDesktopUa(
+            startUrl: String,
+            acceptLanguage: String,
+            rejectPattern: String,
+        ): String {
+            var current = startUrl
+            repeat(5) {
+                val next = runCatching {
+                    val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 8_000
+                        readTimeout = 8_000
+                        requestMethod = "GET"
+                        setRequestProperty("User-Agent", DESKTOP_BROWSER_UA)
+                        setRequestProperty("Accept-Language", acceptLanguage)
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val loc = conn.getHeaderField("Location")?.trim()
+                            if (!loc.isNullOrBlank()) {
+                                URL(URL(current), loc).toString()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull() ?: return current
+                if (next.contains(rejectPattern, ignoreCase = true) && !current.contains(rejectPattern, ignoreCase = true)) {
+                    return current
+                }
+                current = next
+            }
+            return current
+        }
+
+        private fun tryDirectPlatformFallback(url: String, cookieHeader: String?): DirectFallbackResult? {
+            return when {
+                SourceClassifier.isBilibiliUrl(url) -> tryBilibiliDirectFallback(url, cookieHeader)
+                SourceClassifier.isFacebookUrl(url) -> tryFacebookDirectFallback(url, cookieHeader)
+                else -> null
+            }
+        }
+
+        private fun tryBilibiliDirectFallback(url: String, cookieHeader: String?): DirectFallbackResult? {
+            val bvMatch = Regex("""(BV[0-9A-Za-z]{10})""").find(url)?.groupValues?.getOrNull(1)
+            val avMatch = Regex("""av(\d+)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.getOrNull(1)
+            if (bvMatch == null && avMatch == null) return null
+            val pageNum = Regex("""[?&]p=(\d+)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+            val viewQuery = if (bvMatch != null) "bvid=$bvMatch" else "aid=$avMatch"
+            val headers = buildMap {
+                put("User-Agent", DESKTOP_BROWSER_UA)
+                put("Referer", "https://www.bilibili.com/")
+                put("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
+            }
+            val viewJsonText = httpGetText("https://api.bilibili.com/x/web-interface/view?$viewQuery", headers) ?: return null
+            val viewData = runCatching { JSONObject(viewJsonText).optJSONObject("data") }.getOrNull() ?: return null
+            val bvid = viewData.optString("bvid").ifBlank { bvMatch.orEmpty() }
+            val title = viewData.optString("title").ifBlank { bvid.ifBlank { "Bilibili 影片" } }
+            val uploader = viewData.optJSONObject("owner")?.optString("name")?.takeIf { it.isNotBlank() }
+            val pic = viewData.optString("pic").takeIf { it.startsWith("http") }
+            val duration = viewData.optLong("duration").takeIf { it > 0L }
+            val pages = viewData.optJSONArray("pages")
+            val cid = if (pages != null && pages.length() > 0) {
+                val idx = (pageNum - 1).coerceIn(0, pages.length() - 1)
+                pages.optJSONObject(idx)?.optLong("cid")?.takeIf { it > 0L } ?: viewData.optLong("cid")
+            } else {
+                viewData.optLong("cid")
+            }
+            if (cid <= 0L) return null
+
+            val playUrlApi = "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1"
+            val playJsonText = httpGetText(playUrlApi, headers) ?: return null
+            val playData = runCatching { JSONObject(playJsonText).optJSONObject("data") }.getOrNull() ?: return null
+            val durl = playData.optJSONArray("durl") ?: return null
+            val streamUrl = durl.optJSONObject(0)?.optString("url")?.takeIf { it.startsWith("http") } ?: return null
+            return DirectFallbackResult(
+                title = title,
+                uploader = uploader,
+                thumbnailUrl = pic,
+                durationSeconds = duration,
+                streamUrl = streamUrl,
+                httpHeaders = buildMap {
+                    put("User-Agent", DESKTOP_BROWSER_UA)
+                    put("Referer", "https://www.bilibili.com/")
+                    if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
+                },
+            )
+        }
+
+        private fun tryFacebookDirectFallback(url: String, cookieHeader: String?): DirectFallbackResult? {
+            val headers = buildMap {
+                put("User-Agent", DESKTOP_BROWSER_UA)
+                put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                put("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+                put("Sec-Fetch-Mode", "navigate")
+                put("Sec-Fetch-Site", "none")
+                if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
+            }
+            val candidateUrls = buildList {
+                add(url)
+                val numericId = Regex("""(?:reel/|videos/|watch/\?v=|v=)(\d{8,})""").find(url)?.groupValues?.getOrNull(1)
+                if (numericId != null) {
+                    add("https://www.facebook.com/reel/$numericId")
+                    add("https://www.facebook.com/watch/?v=$numericId")
+                }
+            }.distinct()
+
+            val urlPatterns = listOf(
+                Regex(""""browser_native_hd_url"\s*:\s*"([^"]+)""""),
+                Regex(""""playable_url_quality_hd"\s*:\s*"([^"]+)""""),
+                Regex(""""browser_native_sd_url"\s*:\s*"([^"]+)""""),
+                Regex(""""playable_url"\s*:\s*"([^"]+)""""),
+                Regex("""<meta\s+property="og:video(?::secure_url)?"\s+content="([^"]+)""""),
+            )
+            for (candidate in candidateUrls) {
+                val html = httpGetText(candidate, headers) ?: continue
+                val matchedRaw = urlPatterns.firstNotNullOfOrNull { regex ->
+                    regex.find(html)?.groupValues?.getOrNull(1)
+                } ?: continue
+                val streamUrl = unescapeHtmlAndJsonUrl(matchedRaw)
+                if (!streamUrl.startsWith("http", ignoreCase = true)) continue
+                val title = Regex("""<meta\s+property="og:title"\s+content="([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex("""<title>([^<]+)</title>""").find(html)?.groupValues?.getOrNull(1)
+                    ?: "Facebook 影片"
+                val thumb = Regex("""<meta\s+property="og:image"\s+content="([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+                    ?.let(::unescapeHtmlAndJsonUrl)
+                return DirectFallbackResult(
+                    title = unescapeHtmlAndJsonUrl(title).take(120),
+                    uploader = null,
+                    thumbnailUrl = thumb,
+                    durationSeconds = null,
+                    streamUrl = streamUrl,
+                    httpHeaders = mapOf(
+                        "User-Agent" to DESKTOP_BROWSER_UA,
+                        "Referer" to "https://www.facebook.com/",
+                    ),
+                )
+            }
+            return null
+        }
+
+        private fun unescapeHtmlAndJsonUrl(raw: String): String {
+            return raw
+                .replace("\\/", "/")
+                .replace("\\u0025", "%")
+                .replace("\\u0026", "&")
+                .replace("\\u003C", "<")
+                .replace("\\u003E", ">")
+                .replace("\\u003D", "=")
+                .replace("&amp;", "&")
+                .trim()
+        }
+
+        private fun httpGetText(url: String, headers: Map<String, String>): String? = runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+
+        private suspend fun downloadDirectFallbackStream(
+            taskId: String,
+            fallback: DirectFallbackResult,
+            requestedTitle: String?,
+            outputDirectory: File,
+            pausedForWifi: AtomicBoolean,
+            onProgress: suspend (EngineProgressSnapshot) -> Unit,
+        ): Result<File> = runCatching {
+            outputDirectory.mkdirs()
+            val safeName = (requestedTitle?.takeIf { it.isNotBlank() } ?: fallback.title)
+                .replace(controlCharsRegex, "")
+                .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                .trim()
+                .take(110)
+                .ifBlank { "video_${taskId.take(8)}" }
+            val destFile = resolveUniqueTargetFile(outputDirectory, "$safeName.mp4")
+            val partFile = File(destFile.parentFile, "${destFile.name}.part")
+
+            val conn = (URL(fallback.streamUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                fallback.httpHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error("HTTP $code 下載失敗")
+                }
+                val totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
+                var downloaded = 0L
+                var lastEmit = 0L
+                val startedAt = System.currentTimeMillis()
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            if (!currentCoroutineContext().isActive) throw CancellationException("Download cancelled")
+                            if (pausedForWifi.get()) throw WifiOnlyPausedException()
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 350L) {
+                                lastEmit = now
+                                val elapsedSec = ((now - startedAt) / 1000.0).coerceAtLeast(0.2)
+                                val speed = (downloaded / elapsedSec).toLong()
+                                val pct = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                                onProgress(
+                                    EngineProgressSnapshot(
+                                        progress = pct,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speed,
+                                        etaSeconds = if (totalBytes > downloaded && speed > 0L) (totalBytes - downloaded) / speed else null,
+                                        outputPath = destFile.absolutePath,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!partFile.renameTo(destFile)) {
+                    partFile.copyTo(destFile, overwrite = true)
+                    partFile.delete()
+                }
+                onProgress(
+                    EngineProgressSnapshot(
+                        progress = 1f,
+                        downloadedBytes = destFile.length(),
+                        totalBytes = destFile.length(),
+                        speedBytesPerSec = 0L,
+                        etaSeconds = 0L,
+                        outputPath = destFile.absolutePath,
+                    ),
+                )
+                destFile
+            } finally {
+                conn.disconnect()
+            }
+        }
 
         private fun defaultWebViewCookieReader(url: String): String? =
             runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
@@ -1489,6 +1897,8 @@ class YtDlpEngine internal constructor(
                 "failed to extract",
                 "http error 400",
                 "400: bad request",
+                "no video found",
+                "unsupported url",
             )
             return fallbackTriggers.any { it in lower }
         }

@@ -43,6 +43,11 @@ object SourceClassifier {
         "m.bilibili.com" to "bilibili.com",
         "space.bilibili.com" to "bilibili.com",
         "live.bilibili.com" to "bilibili.com",
+        "fb.watch" to "facebook.com",
+        "m.facebook.com" to "facebook.com",
+        "mbasic.facebook.com" to "facebook.com",
+        "web.facebook.com" to "facebook.com",
+        "l.facebook.com" to "facebook.com",
         "xhslink.com" to "xiaohongshu.com",
         "iesdouyin.com" to "douyin.com",
     )
@@ -120,6 +125,20 @@ object SourceClassifier {
             host == "youtube-nocookie.com"
     }
 
+    fun isBilibiliUrl(url: String): Boolean {
+        val host = extractHost(url)?.lowercase(Locale.ROOT) ?: return false
+        return host == "bilibili.com" ||
+            host.endsWith(".bilibili.com") ||
+            host == "b23.tv"
+    }
+
+    fun isFacebookUrl(url: String): Boolean {
+        val host = extractHost(url)?.lowercase(Locale.ROOT) ?: return false
+        return host == "facebook.com" ||
+            host.endsWith(".facebook.com") ||
+            host == "fb.watch"
+    }
+
     fun normalizeCookieDomain(hostOrUrl: String): String? {
         val raw = hostOrUrl.trim()
         if (raw.isBlank()) return null
@@ -159,6 +178,7 @@ object SourceClassifier {
         when (canonical) {
             "youtube.com" -> candidates += listOf("youtube.com", "music.youtube.com", "m.youtube.com", "youtu.be")
             "bilibili.com" -> candidates += listOf("bilibili.com", "m.bilibili.com", "b23.tv")
+            "facebook.com" -> candidates += listOf("facebook.com", "m.facebook.com", "web.facebook.com", "mbasic.facebook.com", "fb.watch")
         }
         return candidates.toList()
     }
@@ -176,6 +196,9 @@ object SourceClassifier {
                 add("https://music.youtube.com/")
             } else if (canonical == "bilibili.com") {
                 add("https://m.bilibili.com/")
+            } else if (canonical == "facebook.com") {
+                add("https://m.facebook.com/")
+                add("https://mbasic.facebook.com/")
             }
             if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
                 add(trimmed)

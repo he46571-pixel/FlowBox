@@ -32,6 +32,7 @@
 - **修復背景幽靈播放**：`PlayerRoute.handleExit()` 於非音樂迷你播放器模式下退出時強制暫停播放器；`FlowBoxPlaybackService.onTaskRemoved()` 僅在「音樂迷你播放器」作用中時保留背景播放，若將 App 從最近任務滑掉則立即停止影片播放與前景服務。
 - **修復懸浮選單「解析影片」誤跳轉**：於 `FloatingQuickMenu.onParseVideo` 加入分頁判斷，位於 YT影音分頁時直接呼叫當前 YT 頁面的 `actions.onOpenStreams()` 進行解析；僅於瀏覽器或其他分頁時才開啟瀏覽器分頁的影音解析。
 - **修復 APK 安裝權限**：於 `AndroidManifest.xml` 補上 `android.permission.REQUEST_INSTALL_PACKAGES` 權限；開啟 `.apk` 時檢查 `canRequestPackageInstalls()`，未授權則引導開啟系統「允許安裝未知應用程式」開關。
+- **修復 Facebook 與 Bilibili 解析下載失敗**：自動展開 `b23.tv` 短網址並將 `m.bilibili.com/video/...` 標準化為 `www.bilibili.com/video/...`（保留分集 `p=` 參數），強制桌面版 User-Agent／Referer／`Accept-Language: zh-CN`，避免被官方 302 轉跳至 `https://www.bilibili.com/en` 導致 `Unsupported URL`；自動展開 `fb.watch` 與 `facebook.com/share/r/...`／`share/v/...` 分享連結並標準化為 `www.facebook.com`，補齊 Cookie 網域對應；當 yt-dlp 仍失敗時自動啟用直接串流備援解析（Facebook 解析 `browser_native_hd_url`／`playable_url_quality_hd`／`playable_url`／`og:video`；Bilibili 透過官方 `web-interface/view`＋`player/playurl` 取得直連串流）。
 
 ---
 
