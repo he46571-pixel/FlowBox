@@ -9,8 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -54,7 +57,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -100,6 +103,7 @@ import com.flowbox.core.data.di.FlowBoxAppContainer
 import com.flowbox.core.designsystem.FlowBoxColors
 import com.flowbox.core.designsystem.FlowBoxDynamicProgressBar
 import com.flowbox.core.designsystem.FlowBoxGlassCard
+import com.flowbox.core.designsystem.FlowBoxTransferProgressBarWithTelemetry
 import com.flowbox.core.designsystem.LocalFlowBoxColors
 import com.flowbox.core.model.AppSettings
 import com.flowbox.core.model.CloudTransferDirection
@@ -123,7 +127,7 @@ fun DownloadsRoute(
     appContainer: FlowBoxAppContainer,
     onOpenPlayer: (PlaybackItem) -> Unit,
     onOpenFormatSheet: (String) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalFlowBoxColors.current
@@ -232,7 +236,6 @@ fun DownloadsRoute(
                             }
                         }
                     },
-                    onOpenSettings = onOpenSettings,
                     colors = colors,
                 )
             }
@@ -842,111 +845,106 @@ private fun DownloadsHeaderBar(
     wifiOnlyEnabled: Boolean,
     onOpenThreadsDialog: () -> Unit,
     onToggleWifiOnly: () -> Unit,
-    onOpenSettings: () -> Unit,
     colors: FlowBoxColors,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val chipFontSize = if (fontScale > 1.25f) 10.sp else 10.5.sp
+    val chipHorizontalPadding = if (fontScale > 1.25f) 6.dp else 7.dp
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = "下載",
             color = colors.onBackground,
-            fontSize = 21.sp,
+            fontSize = if (fontScale > 1.25f) 19.sp else 21.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             softWrap = false,
         )
 
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(99.dp))
-                .background(colors.primary.copy(alpha = 0.14f))
-                .border(0.5.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "↓ ${SourceClassifier.formatSpeed(totalSpeedBytesPerSec)}",
-                color = colors.primary,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            val shieldColor = if (wifiOnlyEnabled) Color(0xFF34D399) else colors.onSurfaceMuted
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .widthIn(min = maxWidth),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(colors.primary.copy(alpha = 0.14f))
+                        .border(0.5.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                        .padding(horizontal = chipHorizontalPadding, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "↓ ${SourceClassifier.formatSpeed(totalSpeedBytesPerSec)}",
+                        color = colors.primary,
+                        fontSize = chipFontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
 
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(99.dp))
-                .background(colors.secondary.copy(alpha = 0.14f))
-                .border(0.5.dp, colors.secondary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                .clickable(onClick = onOpenThreadsDialog)
-                .padding(horizontal = 7.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = "設定線程數",
-                tint = colors.primary,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = "${threadCount}線·${concurrentYtCount}首",
-                color = colors.onBackground,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(colors.secondary.copy(alpha = 0.14f))
+                        .border(0.5.dp, colors.secondary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                        .clickable(onClick = onOpenThreadsDialog)
+                        .padding(horizontal = chipHorizontalPadding, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "設定線程數",
+                        tint = colors.primary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "${threadCount}線·${concurrentYtCount}首",
+                        color = colors.onBackground,
+                        fontSize = chipFontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
 
-        Spacer(modifier = Modifier.weight(1f))
-
-        val shieldColor = if (wifiOnlyEnabled) Color(0xFF34D399) else colors.onSurfaceMuted
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(99.dp))
-                .background(shieldColor.copy(alpha = 0.14f))
-                .border(0.5.dp, shieldColor.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                .clickable(onClick = onToggleWifiOnly)
-                .padding(horizontal = 7.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Shield,
-                contentDescription = "僅 Wi-Fi 下載",
-                tint = shieldColor,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = if (wifiOnlyEnabled) "僅Wi-Fi" else "不限",
-                color = shieldColor,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(colors.glassSurface)
-                .border(0.5.dp, colors.glassBorder, CircleShape)
-                .clickable(onClick = onOpenSettings),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Settings,
-                contentDescription = "設定",
-                tint = colors.onBackground,
-                modifier = Modifier.size(16.dp),
-            )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(shieldColor.copy(alpha = 0.14f))
+                        .border(0.5.dp, shieldColor.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                        .clickable(onClick = onToggleWifiOnly)
+                        .padding(horizontal = chipHorizontalPadding, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = "僅 Wi-Fi 下載",
+                        tint = shieldColor,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = if (wifiOnlyEnabled) "僅Wi-Fi" else "不限",
+                        color = shieldColor,
+                        fontSize = chipFontSize,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
@@ -989,6 +987,7 @@ private fun ViewModeCycleButton(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -1089,11 +1088,14 @@ private fun ClipboardDetectBanner(
     colors: FlowBoxColors,
 ) {
     val badge = SourceClassifier.detectPlatformBadge(url, SourceClassifier.classifySourceType(url))
+    val fontScale = LocalDensity.current.fontScale
+    val useStackedLayout = fontScale >= 1.2f
+
     FlowBoxGlassCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -1105,55 +1107,92 @@ private fun ClipboardDetectBanner(
                     ),
                 )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Movie,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(16.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "偵測到 $badge 連結",
-                    color = colors.onBackground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Text(
-                    text = url,
-                    color = colors.onSurfaceMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(colors.primary)
-                    .clickable(onClick = onAnalyze)
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = "解析",
-                    color = if (colors.isDark) Color(0xFF06131F) else Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(22.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "關閉提示",
-                    tint = colors.onSurfaceMuted,
-                    modifier = Modifier.size(14.dp),
+                    imageVector = Icons.Rounded.Movie,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(16.dp),
                 )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "偵測到 $badge 連結",
+                        color = colors.onBackground,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = url,
+                        color = colors.onSurfaceMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!useStackedLayout) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(colors.primary)
+                            .clickable(onClick = onAnalyze)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "解析",
+                            color = if (colors.isDark) Color(0xFF06131F) else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "關閉提示",
+                        tint = colors.onSurfaceMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            if (useStackedLayout) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(colors.primary)
+                            .clickable(onClick = onAnalyze)
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "解析",
+                            color = if (colors.isDark) Color(0xFF06131F) else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1170,45 +1209,53 @@ private fun QueueSegmentedControl(
     colors: FlowBoxColors,
     modifier: Modifier = Modifier,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val tabFontSize = if (fontScale > 1.25f) 10.5.sp else 11.sp
+    val tabHorizontalPadding = if (fontScale > 1.25f) 7.dp else 6.dp
+
     FlowBoxGlassCard(
         modifier = modifier,
         cornerRadius = 99.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            DownloadQueueFilter.entries.forEach { tab ->
-                val count = when (tab) {
-                    DownloadQueueFilter.ACTIVE -> activeCount
-                    DownloadQueueFilter.SCHEDULED -> scheduledCount
-                    DownloadQueueFilter.COMPLETED -> completedCount
-                    DownloadQueueFilter.TRANSFERS -> transfersCount
-                }
-                val isSelected = selected == tab
-                val label = if (count > 0) "${tab.label} $count" else tab.label
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(
-                            if (isSelected) colors.primary.copy(alpha = 0.2f) else Color.Transparent,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val minTabWidth = ((maxWidth - 12.dp) / DownloadQueueFilter.entries.size).coerceAtLeast(56.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DownloadQueueFilter.entries.forEach { tab ->
+                    val count = when (tab) {
+                        DownloadQueueFilter.ACTIVE -> activeCount
+                        DownloadQueueFilter.SCHEDULED -> scheduledCount
+                        DownloadQueueFilter.COMPLETED -> completedCount
+                        DownloadQueueFilter.TRANSFERS -> transfersCount
+                    }
+                    val isSelected = selected == tab
+                    val label = if (count > 0) "${tab.label} $count" else tab.label
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = minTabWidth)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                if (isSelected) colors.primary.copy(alpha = 0.2f) else Color.Transparent,
+                            )
+                            .clickable { onSelect(tab) }
+                            .padding(vertical = 6.dp, horizontal = tabHorizontalPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (isSelected) colors.onBackground else colors.onSurfaceMuted,
+                            fontSize = tabFontSize,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
                         )
-                        .clickable { onSelect(tab) }
-                        .padding(vertical = 6.dp, horizontal = 3.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (isSelected) colors.onBackground else colors.onSurfaceMuted,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    }
                 }
             }
         }
@@ -1236,11 +1283,7 @@ private fun CloudTransferHistoryCard(
     }
     val statusText = when (task.status) {
         CloudTransferStatus.QUEUED -> if (task.errorMessage?.contains("Wi-Fi") == true) "等待 Wi-Fi" else "排隊中"
-        CloudTransferStatus.RUNNING -> if (task.totalBytes > 0L) {
-            "${(task.progress * 100).toInt()}% · ${SourceClassifier.formatBytes(task.transferredBytes)}"
-        } else {
-            "進行中 ${SourceClassifier.formatBytes(task.transferredBytes)}"
-        }
+        CloudTransferStatus.RUNNING -> if (isUpload) "上傳中" else "下載中"
         CloudTransferStatus.COMPLETED -> if (task.totalBytes > 0L) {
             "已完成 · ${SourceClassifier.formatBytes(task.totalBytes)}"
         } else {
@@ -1334,10 +1377,13 @@ private fun CloudTransferHistoryCard(
                 }
             }
             if (isActive) {
-                FlowBoxDynamicProgressBar(
+                FlowBoxTransferProgressBarWithTelemetry(
                     progress = task.progress,
                     style = progressBarStyle,
                     isActive = task.status == CloudTransferStatus.RUNNING,
+                    transferredBytes = task.transferredBytes,
+                    totalBytes = task.totalBytes,
+                    speedBytesPerSec = task.speedBytesPerSec,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

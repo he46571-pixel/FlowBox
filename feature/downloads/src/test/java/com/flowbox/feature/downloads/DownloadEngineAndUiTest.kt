@@ -8,6 +8,7 @@ import com.flowbox.core.data.di.FlowBoxAppContainer
 import com.flowbox.core.data.di.FlowBoxRepositories
 import com.flowbox.core.data.di.InMemoryFlowBoxRepositories
 import com.flowbox.core.data.repository.InMemoryCookieRepository
+import com.flowbox.core.data.repository.InMemorySettingsRepository
 import com.flowbox.core.data.security.InMemoryCredentialStore
 import com.flowbox.core.data.security.SecureCredentialStore
 import com.flowbox.core.model.AutoArchiveRule
@@ -1200,5 +1201,80 @@ class DownloadEngineAndUiTest {
 
         assertTrue(SniffedStreamDownloadHelper.isGenericStreamTitle("playlist.m3u8", hls.url))
         assertFalse(SniffedStreamDownloadHelper.isGenericStreamTitle("CUS-2470 Full Video", hls.url))
+    }
+
+    @Test
+    fun ytDlpAutoUpdateCoordinatorHandlesStartupRetryOfflineAndToggle() = runBlocking {
+        val settingsRepo = InMemorySettingsRepository()
+        var online = true
+        var updateCalls = 0
+        var shouldUpdateVersion = true
+        var fakeClock = 1_000L
+
+        val coordinator = YtDlpAutoUpdateCoordinator(
+            settingsRepository = settingsRepo,
+            isNetworkAvailable = { online },
+            performUpdate = {
+                updateCalls += 1
+                YtDlpUpdateOutcome(version = "2026.12.07", updated = shouldUpdateVersion)
+            },
+            shouldSkipErrorRetry = { err -> YtDlpEngine.isExplicitRateLimit429(err.message.orEmpty()) },
+            clockMillis = { fakeClock },
+            cooldownMillis = 60_000L,
+        )
+
+        // Offline skips immediately without running update
+        online = false
+        assertEquals("offline", coordinator.autoUpdateIfEnabled().getOrThrow())
+        assertEquals(0, updateCalls)
+
+        // Disabled toggle skips startup update
+        online = true
+        settingsRepo.updateSettings { it.copy(autoUpdateYtDlp = false) }
+        assertEquals("disabled", coordinator.autoUpdateIfEnabled().getOrThrow())
+        assertEquals(0, updateCalls)
+
+        // Enabled + online updates and persists version
+        settingsRepo.updateSettings { it.copy(autoUpdateYtDlp = true) }
+        assertEquals("2026.12.07", coordinator.autoUpdateIfEnabled().getOrThrow())
+        assertEquals(1, updateCalls)
+        assertEquals("2026.12.07", settingsRepo.getSettings().ytDlpVersion)
+
+        // Advance past cooldown: failure triggers exactly one update + retry
+        fakeClock += 120_000L
+        var attemptCount = 0
+        val retryOutcome = coordinator.runWithAutoUpdateRetry {
+            attemptCount += 1
+            if (attemptCount == 1) {
+                Result.failure(IllegalStateException("ERROR: [youtube] rmPzvUfh6-Q: This video is unavailable"))
+            } else {
+                Result.success("recovered")
+            }
+        }
+        assertEquals("recovered", retryOutcome.getOrThrow())
+        assertEquals(2, attemptCount)
+        assertEquals(2, updateCalls)
+
+        // Explicit 429 rate-limit does NOT trigger update+retry
+        fakeClock += 120_000L
+        var rateLimitAttempts = 0
+        val rateLimitOutcome = coordinator.runWithAutoUpdateRetry<String> {
+            rateLimitAttempts += 1
+            Result.failure(IllegalStateException("HTTP Error 429: Too Many Requests"))
+        }
+        assertTrue(rateLimitOutcome.isFailure)
+        assertEquals(1, rateLimitAttempts)
+        assertEquals(2, updateCalls)
+
+        // Toggle off prevents retry on failure
+        settingsRepo.updateSettings { it.copy(autoUpdateYtDlp = false) }
+        var disabledAttempts = 0
+        val disabledOutcome = coordinator.runWithAutoUpdateRetry<String> {
+            disabledAttempts += 1
+            Result.failure(IllegalStateException("Video unavailable"))
+        }
+        assertTrue(disabledOutcome.isFailure)
+        assertEquals(1, disabledAttempts)
+        assertEquals(2, updateCalls)
     }
 }

@@ -65,6 +65,9 @@ fun CloudUploadProgressModal(
     val failedCount = tasks.count { it.status == CloudTransferStatus.FAILED }
     val cancelledCount = tasks.count { it.status == CloudTransferStatus.CANCELLED }
     val hasActive = activeTasks.isNotEmpty()
+    val totalSpeedBytesPerSec = activeTasks
+        .filter { it.status == CloudTransferStatus.RUNNING }
+        .sumOf { it.speedBytesPerSec }
 
     val knownTotalBytes = tasks.sumOf { it.totalBytes.coerceAtLeast(0L) }
     val knownTransferredBytes = tasks.sumOf { task ->
@@ -131,10 +134,15 @@ fun CloudUploadProgressModal(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val summarySub = if (knownTotalBytes > 0L) {
-                            "${formatTransferBytes(knownTransferredBytes)} / ${formatTransferBytes(knownTotalBytes)} · ${(overallProgress * 100).toInt()}%"
-                        } else {
-                            "已完成 $completedCount / ${tasks.size}"
+                        val summarySub = buildString {
+                            if (knownTotalBytes > 0L) {
+                                append("${formatTransferBytes(knownTransferredBytes)} / ${formatTransferBytes(knownTotalBytes)} · ${(overallProgress * 100).toInt()}%")
+                            } else {
+                                append("已完成 $completedCount / ${tasks.size}")
+                            }
+                            if (hasActive && totalSpeedBytesPerSec > 0L) {
+                                append(" · ${formatTransferSpeed(totalSpeedBytesPerSec)}")
+                            }
                         }
                         Text(
                             text = summarySub,
@@ -246,10 +254,13 @@ fun CloudUploadProgressModal(
                                     }
                                 }
                                 if (isTaskActive) {
-                                    FlowBoxDynamicProgressBar(
+                                    FlowBoxTransferProgressBarWithTelemetry(
                                         progress = task.progress,
                                         style = progressBarStyle,
                                         isActive = task.status == CloudTransferStatus.RUNNING,
+                                        transferredBytes = task.transferredBytes,
+                                        totalBytes = task.totalBytes,
+                                        speedBytesPerSec = task.speedBytesPerSec,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }

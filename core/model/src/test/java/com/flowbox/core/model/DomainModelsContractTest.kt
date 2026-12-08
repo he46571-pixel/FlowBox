@@ -80,6 +80,37 @@ class DomainModelsContractTest {
         assertEquals(AppThemePreset.OBSIDIAN, settings.themePreset)
         assertEquals(ProgressBarStyle.SHIMMER_FLOW, settings.progressBarStyle)
         assertTrue(settings.autoStopSeedingOnComplete)
+        assertTrue(settings.autoUpdateYtDlp)
+        assertEquals(CloudSortField.NAME, settings.cloudSortField)
+        assertEquals(SortDirection.ASCENDING, settings.cloudSortDirection)
         assertFalse(settings.schedulePolicy.enabled)
+
+        val roundTripped = json.decodeFromString<AppSettings>(
+            json.encodeToString(
+                settings.copy(
+                    autoUpdateYtDlp = false,
+                    cloudSortField = CloudSortField.MODIFIED_DATE,
+                    cloudSortDirection = SortDirection.DESCENDING,
+                ),
+            ),
+        )
+        assertFalse(roundTripped.autoUpdateYtDlp)
+        assertEquals(CloudSortField.MODIFIED_DATE, roundTripped.cloudSortField)
+        assertEquals(SortDirection.DESCENDING, roundTripped.cloudSortDirection)
+
+        val transfer = CloudTransferTask(
+            id = "xfer-1",
+            accountId = "acct-1",
+            direction = CloudTransferDirection.DOWNLOAD,
+            localPath = "/tmp/a.mp4",
+            remotePath = "/a.mp4",
+            fileName = "a.mp4",
+            totalBytes = 1000L,
+            transferredBytes = 250L,
+            speedBytesPerSec = 1_200_000L,
+            status = CloudTransferStatus.RUNNING,
+        )
+        val decodedTransfer = json.decodeFromString<CloudTransferTask>(json.encodeToString(transfer))
+        assertEquals(1_200_000L, decodedTransfer.speedBytesPerSec)
     }
 }

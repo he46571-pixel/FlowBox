@@ -35,9 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.UploadFile
@@ -69,6 +72,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -101,7 +105,10 @@ import com.flowbox.core.data.di.FlowBoxAppContainer
 import com.flowbox.core.designsystem.CloudUploadProgressModal
 import com.flowbox.core.designsystem.FlowBoxDynamicProgressBar
 import com.flowbox.core.designsystem.FlowBoxGlassCard
+import com.flowbox.core.designsystem.FlowBoxTransferProgressBarWithTelemetry
 import com.flowbox.core.designsystem.LocalFlowBoxColors
+import com.flowbox.core.designsystem.formatTransferSpeed
+import com.flowbox.core.model.CloudSortField
 import com.flowbox.core.model.CloudTransferDirection
 import com.flowbox.core.model.CloudTransferStatus
 import com.flowbox.core.model.CloudTransferTask
@@ -111,6 +118,7 @@ import com.flowbox.core.model.ProgressBarStyle
 import com.flowbox.core.model.RemoteAccount
 import com.flowbox.core.model.RemoteFileItem
 import com.flowbox.core.model.RemoteProtocol
+import com.flowbox.core.model.SortDirection
 import com.flowbox.feature.cloud.provider.CloudPathUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -211,6 +219,9 @@ fun CloudRoute(
                 activeTransferCount = uiState.transfers.count {
                     it.status == CloudTransferStatus.RUNNING || it.status == CloudTransferStatus.QUEUED
                 },
+                totalTransferSpeedBytesPerSec = uiState.transfers
+                    .filter { it.status == CloudTransferStatus.RUNNING }
+                    .sumOf { it.speedBytesPerSec },
                 viewMode = uiState.settings.contentViewMode,
                 onCycleViewMode = {
                     val next = when (uiState.settings.contentViewMode) {
@@ -280,12 +291,16 @@ fun CloudRoute(
                     }
                 }
 
-                // Breadcrumb bar + Upload & New folder controls
+                // Breadcrumb bar + Sort, Upload & New folder controls
                 if (uiState.selectedAccount != null) {
                     item(key = "breadcrumb_bar") {
                         BreadcrumbAndActionsBar(
                             accountName = uiState.selectedAccount!!.displayName,
                             currentPath = uiState.currentPath,
+                            sortField = uiState.settings.cloudSortField,
+                            sortDirection = uiState.settings.cloudSortDirection,
+                            onSelectSort = viewModel::setCloudSort,
+                            onResetSort = viewModel::resetCloudSort,
                             onNavigateToPath = viewModel::navigateToPath,
                             onCreateFolder = { showCreateFolderDialog = true },
                             onUploadClick = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -299,6 +314,9 @@ fun CloudRoute(
                         val activeTransfers = uiState.transfers.filter {
                             it.status == CloudTransferStatus.RUNNING || it.status == CloudTransferStatus.QUEUED
                         }
+                        val activeTotalSpeed = activeTransfers
+                            .filter { it.status == CloudTransferStatus.RUNNING }
+                            .sumOf { it.speedBytesPerSec }
                         if (hideTransferPanel) {
                             FlowBoxGlassCard(
                                 modifier = Modifier
@@ -321,7 +339,8 @@ fun CloudRoute(
                                     )
                                     Text(
                                         text = if (activeTransfers.isNotEmpty()) {
-                                            "背景傳輸中（${activeTransfers.size} 項）· 點擊展開"
+                                            val speedSuffix = if (activeTotalSpeed > 0L) " · ${formatTransferSpeed(activeTotalSpeed)}" else ""
+                                            "背景傳輸中（${activeTransfers.size} 項$speedSuffix）· 點擊展開"
                                         } else {
                                             "最近傳輸（${uiState.transfers.size} 項）· 點擊展開"
                                         },
@@ -820,6 +839,7 @@ fun CloudRoute(
 @Composable
 private fun CloudTopHeader(
     activeTransferCount: Int,
+    totalTransferSpeedBytesPerSec: Long,
     viewMode: ContentViewMode,
     onCycleViewMode: () -> Unit,
     onRefresh: () -> Unit,
@@ -855,7 +875,11 @@ private fun CloudTopHeader(
                     border = BorderStroke(0.5.dp, colors.glassBorder),
                 ) {
                     Text(
-                        text = "同步中 ($activeTransferCount)",
+                        text = if (totalTransferSpeedBytesPerSec > 0L) {
+                            "同步中 ($activeTransferCount) · ${formatTransferSpeed(totalTransferSpeedBytesPerSec)}"
+                        } else {
+                            "同步中 ($activeTransferCount)"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
@@ -1224,6 +1248,10 @@ private fun MountGlassCard(
 private fun BreadcrumbAndActionsBar(
     accountName: String,
     currentPath: String,
+    sortField: CloudSortField,
+    sortDirection: SortDirection,
+    onSelectSort: (CloudSortField, SortDirection) -> Unit,
+    onResetSort: () -> Unit,
     onNavigateToPath: (String) -> Unit,
     onCreateFolder: () -> Unit,
     onUploadClick: () -> Unit,
@@ -1231,6 +1259,7 @@ private fun BreadcrumbAndActionsBar(
     val colors = LocalFlowBoxColors.current
     val segments = CloudPathUtils.pathSegments(currentPath)
     val scrollState = rememberScrollState()
+    var showSortMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentPath, segments.size) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -1314,6 +1343,167 @@ private fun BreadcrumbAndActionsBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Box {
+                val isDefaultSort = sortField == CloudSortField.NAME && sortDirection == SortDirection.ASCENDING
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = if (isDefaultSort) colors.glassSurface else colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+                    border = BorderStroke(
+                        0.5.dp,
+                        if (isDefaultSort) colors.glassBorder else colors.primary.copy(alpha = 0.45f),
+                    ),
+                    modifier = Modifier.clickable { showSortMenu = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "排序方式",
+                            tint = colors.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "排序 · ${sortField.label}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Icon(
+                            imageVector = if (sortDirection == SortDirection.ASCENDING) {
+                                Icons.Rounded.ArrowUpward
+                            } else {
+                                Icons.Rounded.ArrowDownward
+                            },
+                            contentDescription = sortDirection.label,
+                            tint = colors.primary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false },
+                    containerColor = colors.surfaceElevated,
+                ) {
+                    Text(
+                        text = "排序依據",
+                        color = colors.onSurfaceMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                    CloudSortField.entries.forEach { field ->
+                        val selected = field == sortField
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = null,
+                                    tint = if (selected) colors.primary else colors.onSurfaceMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = field.label,
+                                    color = if (selected) colors.primary else colors.onBackground,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                showSortMenu = false
+                                val nextDirection = if (selected) {
+                                    if (sortDirection == SortDirection.ASCENDING) {
+                                        SortDirection.DESCENDING
+                                    } else {
+                                        SortDirection.ASCENDING
+                                    }
+                                } else {
+                                    sortDirection
+                                }
+                                onSelectSort(field, nextDirection)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = colors.glassBorder, modifier = Modifier.padding(vertical = 2.dp))
+                    Text(
+                        text = "排序方向",
+                        color = colors.onSurfaceMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                    SortDirection.entries.forEach { dir ->
+                        val selected = dir == sortDirection
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (dir == SortDirection.ASCENDING) {
+                                        Icons.Rounded.ArrowUpward
+                                    } else {
+                                        Icons.Rounded.ArrowDownward
+                                    },
+                                    contentDescription = null,
+                                    tint = if (selected) colors.primary else colors.onSurfaceMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            trailingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            text = {
+                                Text(
+                                    text = dir.label,
+                                    color = if (selected) colors.primary else colors.onBackground,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                showSortMenu = false
+                                onSelectSort(sortField, dir)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = colors.glassBorder, modifier = Modifier.padding(vertical = 2.dp))
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = colors.onSurfaceMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "重設預設排序",
+                                color = colors.onBackground,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            showSortMenu = false
+                            onResetSort()
+                        },
+                    )
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(99.dp),
                 color = colors.glassSurface,
@@ -1359,6 +1549,12 @@ private fun CloudTransfersSection(
     onShowErrorDetail: (CloudTransferTask) -> Unit,
 ) {
     val colors = LocalFlowBoxColors.current
+    val activeCount = transfers.count {
+        it.status == CloudTransferStatus.RUNNING || it.status == CloudTransferStatus.QUEUED
+    }
+    val totalSpeedBytesPerSec = transfers
+        .filter { it.status == CloudTransferStatus.RUNNING }
+        .sumOf { it.speedBytesPerSec }
     FlowBoxGlassCard(cornerRadius = 16.dp) {
         Column(
             modifier = Modifier
@@ -1371,7 +1567,43 @@ private fun CloudTransfersSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("雙向傳輸佇列", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = "雙向傳輸佇列",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    if (activeCount > 0) {
+                        val badgeText = if (totalSpeedBytesPerSec > 0L) {
+                            "同步中 ($activeCount) · ${formatTransferSpeed(totalSpeedBytesPerSec)}"
+                        } else {
+                            "同步中 ($activeCount)"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+                            border = BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1417,11 +1649,7 @@ private fun CloudTransfersSection(
                         Text(
                             text = when (task.status) {
                                 CloudTransferStatus.QUEUED -> if (task.errorMessage?.contains("Wi-Fi") == true) "等待 Wi-Fi" else "排隊中"
-                                CloudTransferStatus.RUNNING -> if (task.totalBytes > 0L) {
-                                    "${(task.progress * 100).toInt()}% · ${formatByteSize(task.transferredBytes)}"
-                                } else {
-                                    formatByteSize(task.transferredBytes)
-                                }
+                                CloudTransferStatus.RUNNING -> if (task.direction == CloudTransferDirection.UPLOAD) "上傳中" else "下載中"
                                 CloudTransferStatus.COMPLETED -> "已完成"
                                 CloudTransferStatus.FAILED -> "失敗"
                                 CloudTransferStatus.CANCELLED -> "已取消"
@@ -1452,10 +1680,13 @@ private fun CloudTransfersSection(
                         }
                     }
                     if (task.status == CloudTransferStatus.RUNNING || task.status == CloudTransferStatus.QUEUED) {
-                        FlowBoxDynamicProgressBar(
+                        FlowBoxTransferProgressBarWithTelemetry(
                             progress = task.progress,
                             style = progressBarStyle,
                             isActive = task.status == CloudTransferStatus.RUNNING,
+                            transferredBytes = task.transferredBytes,
+                            totalBytes = task.totalBytes,
+                            speedBytesPerSec = task.speedBytesPerSec,
                         )
                     }
                     if (task.errorMessage != null) {

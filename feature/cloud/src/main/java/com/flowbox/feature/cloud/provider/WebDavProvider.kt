@@ -788,6 +788,7 @@ class WebDavProvider(
             isDirectory = isDir,
             sizeBytes = size,
             lastModifiedMillis = resource.modified?.time ?: 0L,
+            createdAtMillis = resource.creation?.time ?: 0L,
             mimeType = mime,
             streamable = !isDir && CloudPathUtils.isStreamableMedia(name, mime),
         )

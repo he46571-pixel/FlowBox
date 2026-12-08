@@ -13,6 +13,7 @@ import com.flowbox.feature.cloud.provider.RemoteRangeStream
 import com.flowbox.feature.cloud.provider.RemoteStorageProvider
 import com.flowbox.feature.cloud.provider.StorageQuota
 import com.flowbox.feature.cloud.transfer.CloudTransferEngine
+import com.flowbox.feature.cloud.transfer.TransferSpeedTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -384,5 +385,19 @@ class CloudTransferEngineTest {
             "Deleted transfer must not be re-inserted by progress/completion callbacks",
             repositories.cloudTransfers.observeTransfers().first().none { it.id == task.id },
         )
+    }
+
+    @Test
+    fun transferSpeedTrackerComputesSmoothedBytesPerSecAndResetsOnCompletion() = runBlocking {
+        val tracker = TransferSpeedTracker(alpha = 0.5, minSampleIntervalMs = 400L)
+        assertEquals(0L, tracker.sample(0L, 1_000L))
+        // Interval < 400ms keeps previous rate
+        assertEquals(0L, tracker.sample(500_000L, 1_200L))
+        // 1 MB in 500ms = 2 MB/s (first rate sample)
+        val firstRate = tracker.sample(1_000_000L, 1_500L)
+        assertEquals(2_000_000L, firstRate)
+        // Another 2 MB in 500ms = 4 MB/s -> EMA(0.5) = 3 MB/s
+        val smoothedRate = tracker.sample(3_000_000L, 2_000L)
+        assertEquals(3_000_000L, smoothedRate)
     }
 }

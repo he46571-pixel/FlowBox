@@ -372,6 +372,7 @@ class RoomCloudTransferRepository(
 
     override suspend fun upsertTransfer(task: CloudTransferTask) {
         val stamped = task.copy(
+            speedBytesPerSec = if (task.status == CloudTransferStatus.RUNNING) task.speedBytesPerSec.coerceAtLeast(0L) else 0L,
             createdAtMillis = if (task.createdAtMillis == 0L) System.currentTimeMillis() else task.createdAtMillis,
         )
         dao.upsert(

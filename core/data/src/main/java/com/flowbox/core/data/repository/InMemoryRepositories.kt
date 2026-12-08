@@ -262,7 +262,10 @@ class InMemoryCloudTransferRepository : CloudTransferRepository {
         state.map { map -> map.values.sortedByDescending { it.createdAtMillis } }
 
     override suspend fun upsertTransfer(task: CloudTransferTask) {
-        state.update { it + (task.id to task) }
+        val normalized = task.copy(
+            speedBytesPerSec = if (task.status == CloudTransferStatus.RUNNING) task.speedBytesPerSec.coerceAtLeast(0L) else 0L,
+        )
+        state.update { it + (normalized.id to normalized) }
     }
 
     override suspend fun deleteTransfer(transferId: String) {

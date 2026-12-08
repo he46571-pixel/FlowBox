@@ -2,9 +2,12 @@ package com.flowbox.feature.cloud
 
 import com.flowbox.core.data.RemoteCredentials
 import com.flowbox.core.data.security.InMemoryCredentialStore
+import com.flowbox.core.model.CloudSortField
 import com.flowbox.core.model.RemoteAccount
 import com.flowbox.core.model.RemoteFileItem
 import com.flowbox.core.model.RemoteProtocol
+import com.flowbox.core.model.SortDirection
+import com.flowbox.feature.cloud.provider.CloudFileSorter
 import com.flowbox.feature.cloud.provider.CloudPathUtils
 import com.flowbox.feature.cloud.provider.GoogleDriveProvider
 import com.flowbox.feature.cloud.provider.LanSecurityPolicy
@@ -762,5 +765,84 @@ class CloudPathAndProviderTest {
             writeNdrString(remark)
         }
         return out.toByteArray()
+    }
+
+    @Test
+    fun cloudFileSorterHandlesAllFieldsAndDirectionsWithFoldersFirst() {
+        val folder = RemoteFileItem(
+            id = "dir",
+            accountId = "a1",
+            name = "ZetaFolder",
+            remotePath = "/ZetaFolder",
+            isDirectory = true,
+            sizeBytes = 0L,
+            lastModifiedMillis = 100L,
+            createdAtMillis = 100L,
+        )
+        val file1 = RemoteFileItem(
+            id = "f1",
+            accountId = "a1",
+            name = "ep2.mkv",
+            remotePath = "/ep2.mkv",
+            isDirectory = false,
+            sizeBytes = 500L,
+            lastModifiedMillis = 300L,
+            createdAtMillis = 50L,
+            mimeType = "video/x-matroska",
+        )
+        val file2 = RemoteFileItem(
+            id = "f2",
+            accountId = "a1",
+            name = "ep10.mp4",
+            remotePath = "/ep10.mp4",
+            isDirectory = false,
+            sizeBytes = 100L,
+            lastModifiedMillis = 200L,
+            createdAtMillis = 400L,
+            mimeType = "video/mp4",
+        )
+        val file3 = RemoteFileItem(
+            id = "f3",
+            accountId = "a1",
+            name = "notes.aac",
+            remotePath = "/notes.aac",
+            isDirectory = false,
+            sizeBytes = 900L,
+            lastModifiedMillis = 150L,
+            createdAtMillis = 0L, // falls back to lastModifiedMillis (150L)
+            mimeType = "audio/aac",
+        )
+        val items = listOf(file2, file3, folder, file1)
+
+        // NAME asc (natural order: ep2 before ep10)
+        assertEquals(
+            listOf("ZetaFolder", "ep2.mkv", "ep10.mp4", "notes.aac"),
+            CloudFileSorter.sort(items, CloudSortField.NAME, SortDirection.ASCENDING).map { it.name },
+        )
+        // NAME desc (folders stay first)
+        assertEquals(
+            listOf("ZetaFolder", "notes.aac", "ep10.mp4", "ep2.mkv"),
+            CloudFileSorter.sort(items, CloudSortField.NAME, SortDirection.DESCENDING).map { it.name },
+        )
+        // SIZE desc
+        assertEquals(
+            listOf("ZetaFolder", "notes.aac", "ep2.mkv", "ep10.mp4"),
+            CloudFileSorter.sort(items, CloudSortField.SIZE, SortDirection.DESCENDING).map { it.name },
+        )
+        // MODIFIED_DATE desc
+        assertEquals(
+            listOf("ZetaFolder", "ep2.mkv", "ep10.mp4", "notes.aac"),
+            CloudFileSorter.sort(items, CloudSortField.MODIFIED_DATE, SortDirection.DESCENDING).map { it.name },
+        )
+        // CREATED_DATE asc (f1=50, f3 falls back to 150, f2=400)
+        assertEquals(
+            listOf("ZetaFolder", "ep2.mkv", "notes.aac", "ep10.mp4"),
+            CloudFileSorter.sort(items, CloudSortField.CREATED_DATE, SortDirection.ASCENDING).map { it.name },
+        )
+        // TYPE asc (aac, mkv, mp4)
+        assertEquals(
+            listOf("ZetaFolder", "notes.aac", "ep2.mkv", "ep10.mp4"),
+            CloudFileSorter.sort(items, CloudSortField.TYPE, SortDirection.ASCENDING).map { it.name },
+        )
     }
 }

@@ -750,11 +750,6 @@ fun SettingsScreen(
                                     scope.launch {
                                         val result = appContainer.downloadEngineBridge.updateYtDlp()
                                         result.onSuccess { version ->
-                                            val now = System.currentTimeMillis()
-                                            appContainer.repositories.settings.updateYtDlpVersion(
-                                                version = version,
-                                                updatedAtMillis = now,
-                                            )
                                             ytDlpMessage = "核心已就緒：$version"
                                         }.onFailure { err ->
                                             ytDlpMessage = err.message ?: "更新失敗，請稍後再試"
@@ -765,6 +760,23 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    SettingsRowDivider()
+
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.SystemUpdateAlt,
+                        iconTint = colors.primary,
+                        title = "自動更新 yt-dlp 核心",
+                        subtitle = "開啟 App 時背景檢查新版，解析失敗自動更新一次並重試；無網路不卡住",
+                        checked = settings.autoUpdateYtDlp,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                appContainer.repositories.settings.updateSettings {
+                                    it.copy(autoUpdateYtDlp = enabled)
+                                }
+                            }
+                        },
+                    )
 
                     SettingsRowDivider()
 
@@ -1759,6 +1771,9 @@ internal object SettingsBackupCodec {
             put("speedLimitKbps", settings.speedLimitKbps)
             put("autoStopSeedingOnComplete", settings.autoStopSeedingOnComplete)
             put("clipboardAutoDetect", settings.clipboardAutoDetect)
+            put("autoUpdateYtDlp", settings.autoUpdateYtDlp)
+            put("cloudSortField", settings.cloudSortField.name)
+            put("cloudSortDirection", settings.cloudSortDirection.name)
             put("defaultDownloadDirectory", settings.defaultDownloadDirectory)
             put("defaultFormatId", settings.defaultFormatId)
             put("defaultAutoArchiveRuleId", settings.defaultAutoArchiveRuleId ?: JSONObject.NULL)
@@ -1912,6 +1927,15 @@ internal object SettingsBackupCodec {
                 fallback.autoStopSeedingOnComplete,
             ),
             clipboardAutoDetect = settingsObj.optBoolean("clipboardAutoDetect", fallback.clipboardAutoDetect),
+            autoUpdateYtDlp = settingsObj.optBoolean("autoUpdateYtDlp", fallback.autoUpdateYtDlp),
+            cloudSortField = parseEnum(
+                settingsObj.optString("cloudSortField"),
+                fallback.cloudSortField,
+            ),
+            cloudSortDirection = parseEnum(
+                settingsObj.optString("cloudSortDirection"),
+                fallback.cloudSortDirection,
+            ),
             defaultDownloadDirectory = rawDir,
             defaultFormatId = settingsObj
                 .optString("defaultFormatId", fallback.defaultFormatId)

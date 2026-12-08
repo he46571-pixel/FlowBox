@@ -25,6 +25,21 @@ enum class ContentViewMode {
 }
 
 @Serializable
+enum class CloudSortField(val label: String) {
+    NAME("名稱"),
+    MODIFIED_DATE("修改日期"),
+    SIZE("檔案大小"),
+    CREATED_DATE("新增日期"),
+    TYPE("類型"),
+}
+
+@Serializable
+enum class SortDirection(val label: String) {
+    ASCENDING("由上到下（遞增）"),
+    DESCENDING("由下到上（遞減）"),
+}
+
+@Serializable
 data class AutoArchiveRule(
     val id: String,
     val name: String,
@@ -69,4 +84,7 @@ data class AppSettings(
     val schedulePolicy: SchedulePolicy = SchedulePolicy(),
     val ytDlpVersion: String = "bundled",
     val ytDlpLastUpdatedMillis: Long = 0L,
+    val autoUpdateYtDlp: Boolean = true,
+    val cloudSortField: CloudSortField = CloudSortField.NAME,
+    val cloudSortDirection: SortDirection = SortDirection.ASCENDING,
 )

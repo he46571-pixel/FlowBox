@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -48,22 +49,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -101,6 +116,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -123,6 +139,7 @@ import com.flowbox.core.model.AppSettings
 import com.flowbox.core.model.PlaybackItem
 import com.flowbox.core.model.SniffedMediaItem
 import com.flowbox.feature.browser.BrowserRoute
+import com.flowbox.feature.browser.YouTubeMenuState
 import com.flowbox.feature.browser.YouTubeRoute
 import com.flowbox.feature.cloud.CloudRoute
 import com.flowbox.feature.downloads.DownloadFormatBottomSheet
@@ -312,6 +329,7 @@ fun FlowBoxAppShell(
     var hasOpenedBrowser by rememberSaveable { mutableStateOf(false) }
     var youtubeBackgroundPlayEnabled by rememberSaveable { mutableStateOf(true) }
     var browserBackgroundPlayEnabled by rememberSaveable { mutableStateOf(true) }
+    var youtubeMenuState by remember { mutableStateOf<YouTubeMenuState?>(null) }
 
     fun openFormatSheet(
         url: String,
@@ -698,6 +716,7 @@ fun FlowBoxAppShell(
                                         pauseMediaEpoch = pauseWebMediaEpoch,
                                         onCustomFullscreenChanged = { isYouTubeCustomFullscreen = it },
                                         onActiveMediaTitleChanged = { youtubeActiveMediaTitle = it.orEmpty() },
+                                        onMenuStateChanged = { youtubeMenuState = it },
                                     )
                                 }
 
@@ -874,10 +893,19 @@ fun FlowBoxAppShell(
                                 (floatingMenuContainerSize.width.toDp() - 32.dp).coerceAtLeast(200.dp),
                             ).roundToPx()
                         }
-                        val fallbackMenuHeightPx = with(density) { 276.dp.roundToPx() }
+                        val fallbackMenuHeightPx = with(density) {
+                            (if (currentTab == FlowBoxTab.YOUTUBE) 480.dp else 276.dp).roundToPx()
+                        }
                         val menuHeightPx = quickMenuMeasuredSize.height.takeIf { it > 0 } ?: fallbackMenuHeightPx
                         val menuEdgePx = with(density) { 16.dp.roundToPx() }
                         val menuGapPx = with(density) { 8.dp.roundToPx() }
+                        val maxMenuHeightDp = with(density) {
+                            if (floatingMenuContainerSize.height > 0) {
+                                (floatingMenuContainerSize.height - 2 * menuGapPx).toDp().coerceAtLeast(240.dp)
+                            } else {
+                                540.dp
+                            }
+                        }
                         val menuExpandDown = floatingMenuCapsuleBounds != Rect.Zero &&
                             floatingMenuCapsuleBounds.center.y < floatingMenuContainerSize.height / 2f
                         val menuLeftPx = if (floatingMenuCapsuleBounds == Rect.Zero) {
@@ -917,6 +945,9 @@ fun FlowBoxAppShell(
                         ) {
                             FloatingQuickMenu(
                                 currentTab = currentTab,
+                                youtubeMenuState = if (currentTab == FlowBoxTab.YOUTUBE) youtubeMenuState else null,
+                                maxMenuHeight = maxMenuHeightDp,
+                                onDismissMenu = { isFloatingMenuExpanded = false },
                                 onSelectTab = { switchTabDirect(it) },
                                 onOpenBookmarks = {
                                     isFloatingMenuExpanded = false
@@ -1094,67 +1125,116 @@ private fun ClipboardSmartPill(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalFlowBoxColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val useStackedLayout = fontScale >= 1.25f
+
     FlowBoxGlassCard(
-        cornerRadius = 99.dp,
+        cornerRadius = if (useStackedLayout) 22.dp else 99.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ContentPaste,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(16.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "偵測到複製連結",
-                    color = colors.onBackground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentPaste,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(16.dp),
                 )
-                Text(
-                    text = url,
-                    color = colors.onSurfaceMuted,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "偵測到複製連結",
+                        color = colors.onBackground,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = url,
+                        color = colors.onSurfaceMuted,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        maxLines = if (useStackedLayout) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!useStackedLayout) {
+                    Text(
+                        text = "解析下載",
+                        color = colors.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.14f))
+                            .clickable(onClick = onParseDownload)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "|",
+                        color = colors.onSurfaceMuted.copy(alpha = 0.5f),
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        text = "忽略",
+                        color = colors.onSurfaceMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
             }
-            Text(
-                text = "解析下載",
-                color = colors.primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.14f))
-                    .clickable(onClick = onParseDownload)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            )
-            Text(
-                text = "|",
-                color = colors.onSurfaceMuted.copy(alpha = 0.5f),
-                fontSize = 12.sp,
-            )
-            Text(
-                text = "忽略",
-                color = colors.onSurfaceMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            )
+            if (useStackedLayout) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "忽略",
+                        color = colors.onSurfaceMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "解析下載",
+                        color = colors.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.14f))
+                            .clickable(onClick = onParseDownload)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1323,19 +1403,32 @@ internal object FloatingMenuCatalog {
     )
 }
 
+private data class FloatingQuickPillSpec(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val enabled: Boolean = true,
+    val isActive: Boolean = false,
+    val iconTint: androidx.compose.ui.graphics.Color? = null,
+    val onClick: () -> Unit,
+)
+
 /**
- * 兩段式分類懸浮快捷選單：
+ * 分區式懸浮快捷選單：
  * 1. 上層「功能頁面」：獨立內凹卡片容納五大主分頁（YT影音、下載、瀏覽器、檔案、雲端），
  *    以五欄橫向方塊呈現並用主色框出當前所在分頁。
- * 2. 水平分隔線區隔。
- * 3. 下層「附加功能」：2×2 橫向圓角膠囊（Pill）按鈕（我的書籤、網頁工具、無痕瀏覽、系統設定），
- *    在形狀與層級上與上方分頁切換明顯區分。
+ * 2. 若目前位於「YT影音」分頁，顯示「YT影音」專屬控制區（收納原底部 ⋮ 選單全部項目），
+ *    與下方「附加功能」皆置於可捲動區域中，確保小螢幕與大字體下不裁切。
+ * 3. 下層「附加功能」：橫向圓角膠囊（Pill）按鈕（我的書籤、網頁工具、無痕瀏覽、系統設定、解析影片）。
  *
  * 背景使用不透明實色表面，避免在 WebView 分頁上方出現底層網頁文字透視重疊。
  */
 @Composable
 private fun FloatingQuickMenu(
     currentTab: FlowBoxTab,
+    youtubeMenuState: YouTubeMenuState?,
+    maxMenuHeight: Dp,
+    onDismissMenu: () -> Unit,
     onSelectTab: (FlowBoxTab) -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenTools: () -> Unit,
@@ -1353,9 +1446,114 @@ private fun FloatingQuickMenu(
         "parse_video" to onOpenVideoParser,
     )
 
+    val youtubePills: List<FloatingQuickPillSpec> = if (currentTab == FlowBoxTab.YOUTUBE && youtubeMenuState != null) {
+        val actions = youtubeMenuState.actions
+        val loopIcon = when (youtubeMenuState.playlistModeKey) {
+            "shuffle" -> Icons.Rounded.Shuffle
+            "single_loop" -> Icons.Rounded.RepeatOne
+            else -> Icons.Rounded.Repeat
+        }
+        val adLabel = when {
+            !youtubeMenuState.isAdBlockEnabled -> "去廣告：關閉"
+            youtubeMenuState.blockedAdCount > 0 -> "去廣告：已擋 ${youtubeMenuState.blockedAdCount}"
+            else -> "去廣告：開啟"
+        }
+        listOf(
+            FloatingQuickPillSpec(
+                id = "yt_back",
+                label = if (youtubeMenuState.canGoBack) "上一頁" else "上一頁（無紀錄）",
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                enabled = youtubeMenuState.canGoBack,
+                onClick = { onDismissMenu(); actions.onGoBack() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_notifications",
+                label = "通知中心",
+                icon = Icons.Rounded.Notifications,
+                onClick = { onDismissMenu(); actions.onOpenNotifications() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_reload",
+                label = "重新整理",
+                icon = Icons.Rounded.Refresh,
+                onClick = { onDismissMenu(); actions.onReload() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_adblock",
+                label = adLabel,
+                icon = Icons.Rounded.Block,
+                isActive = youtubeMenuState.isAdBlockEnabled,
+                iconTint = if (youtubeMenuState.isAdBlockEnabled) colors.success else colors.onSurfaceMuted,
+                onClick = { onDismissMenu(); actions.onToggleAdBlock() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_bg_play",
+                label = if (youtubeMenuState.backgroundPlayEnabled) "背景保活：開啟" else "背景保活：關閉",
+                icon = Icons.Rounded.Headphones,
+                isActive = youtubeMenuState.backgroundPlayEnabled,
+                iconTint = if (youtubeMenuState.backgroundPlayEnabled) colors.primary else colors.onSurfaceMuted,
+                onClick = { onDismissMenu(); actions.onToggleBackgroundPlay() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_playlist_mode",
+                label = "清單：${youtubeMenuState.playlistModeLabel}",
+                icon = loopIcon,
+                isActive = youtubeMenuState.playlistModeKey != "sequential",
+                onClick = { onDismissMenu(); actions.onCyclePlaylistMode() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_next",
+                label = "跳至下一首",
+                icon = Icons.Rounded.SkipNext,
+                onClick = { onDismissMenu(); actions.onPlayNextInList() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_desktop",
+                label = if (youtubeMenuState.isDesktopMode) "切回行動版" else "電腦版網頁",
+                icon = Icons.Rounded.Computer,
+                isActive = youtubeMenuState.isDesktopMode,
+                onClick = { onDismissMenu(); actions.onToggleDesktop() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_streams",
+                label = if (youtubeMenuState.detectedStreamsCount > 0) {
+                    "嗅探影音 (${youtubeMenuState.detectedStreamsCount})"
+                } else {
+                    "嗅探／解析網頁"
+                },
+                icon = Icons.Rounded.Radar,
+                isActive = youtubeMenuState.detectedStreamsCount > 0,
+                onClick = { onDismissMenu(); actions.onOpenStreams() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_sync_cookies",
+                label = if (youtubeMenuState.isCurrentDomainSynced) "Cookie 已同步" else "同步 Cookie",
+                icon = if (youtubeMenuState.isCurrentDomainSynced) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield,
+                isActive = youtubeMenuState.isCurrentDomainSynced,
+                iconTint = if (youtubeMenuState.isCurrentDomainSynced) colors.success else colors.primary,
+                onClick = { onDismissMenu(); actions.onSyncCookies() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_import_cookies",
+                label = "手動匯入 Cookie",
+                icon = Icons.Rounded.Cookie,
+                onClick = { onDismissMenu(); actions.onOpenImportCookies() },
+            ),
+            FloatingQuickPillSpec(
+                id = "yt_settings",
+                label = "外觀與系統設定",
+                icon = Icons.Rounded.Settings,
+                onClick = onOpenSettings,
+            ),
+        )
+    } else {
+        emptyList()
+    }
+
     Box(
         modifier = modifier
             .widthIn(max = 360.dp)
+            .heightIn(max = maxMenuHeight)
             .clip(RoundedCornerShape(24.dp))
             .background(colors.surfaceElevated.copy(alpha = 1f))
             .border(1.dp, colors.glassBorder, RoundedCornerShape(24.dp)),
@@ -1473,7 +1671,7 @@ private fun FloatingQuickMenu(
                 }
             }
 
-            // Hairline separator clearly splitting 功能頁面 and 附加功能
+            // Hairline separator clearly splitting 功能頁面 and lower sections
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1481,76 +1679,150 @@ private fun FloatingQuickMenu(
                     .background(colors.glassBorder),
             )
 
-            // Section 2: 附加功能 (橫向圓角膠囊按鈕)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "附加功能",
-                        color = colors.onSurfaceMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "快捷工具",
-                        color = colors.onSurfaceMuted.copy(alpha = 0.72f),
-                        fontSize = 10.sp,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (youtubePills.isNotEmpty()) {
+                    // Section 2 (YouTube tab only): YT影音 專屬控制
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "YT影音",
+                                color = colors.onSurfaceMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "專屬功能",
+                                color = colors.onSurfaceMuted.copy(alpha = 0.72f),
+                                fontSize = 10.sp,
+                            )
+                        }
+
+                        FloatingQuickPillGrid(pills = youtubePills)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.8.dp)
+                            .background(colors.glassBorder),
                     )
                 }
 
+                // Section 3: 附加功能 (橫向圓角膠囊按鈕)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FloatingMenuCatalog.extraUtilities.chunked(2).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rowItems.forEach { util ->
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(
-                                            if (colors.isDark) {
-                                                colors.background.copy(alpha = 0.52f)
-                                            } else {
-                                                colors.trackBackground.copy(alpha = 0.55f)
-                                            },
-                                        )
-                                        .border(0.5.dp, colors.glassBorder, RoundedCornerShape(99.dp))
-                                        .clickable { utilityActions[util.id]?.invoke() }
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = util.icon,
-                                        contentDescription = util.label,
-                                        tint = colors.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = util.label,
-                                        color = colors.onBackground,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "附加功能",
+                            color = colors.onSurfaceMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "快捷工具",
+                            color = colors.onSurfaceMuted.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                        )
                     }
+
+                    FloatingQuickPillGrid(
+                        pills = FloatingMenuCatalog.extraUtilities.map { util ->
+                            FloatingQuickPillSpec(
+                                id = util.id,
+                                label = util.label,
+                                icon = util.icon,
+                                onClick = { utilityActions[util.id]?.invoke() },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingQuickPillGrid(
+    pills: List<FloatingQuickPillSpec>,
+) {
+    val colors = LocalFlowBoxColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        pills.chunked(2).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowItems.forEach { pill ->
+                    val bgColor = when {
+                        !pill.enabled -> colors.background.copy(alpha = if (colors.isDark) 0.28f else 0.25f)
+                        pill.isActive -> colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.14f)
+                        colors.isDark -> colors.background.copy(alpha = 0.52f)
+                        else -> colors.trackBackground.copy(alpha = 0.55f)
+                    }
+                    val borderColor = if (pill.enabled && pill.isActive) {
+                        colors.primary.copy(alpha = 0.48f)
+                    } else {
+                        colors.glassBorder
+                    }
+                    val resolvedIconTint = when {
+                        !pill.enabled -> colors.onSurfaceMuted.copy(alpha = 0.45f)
+                        pill.iconTint != null -> pill.iconTint
+                        else -> colors.primary
+                    }
+                    val resolvedTextColor = if (pill.enabled) {
+                        colors.onBackground
+                    } else {
+                        colors.onSurfaceMuted.copy(alpha = 0.5f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(bgColor)
+                            .border(0.5.dp, borderColor, RoundedCornerShape(99.dp))
+                            .clickable(enabled = pill.enabled, onClick = pill.onClick)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = pill.icon,
+                            contentDescription = pill.label,
+                            tint = resolvedIconTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = pill.label,
+                            color = resolvedTextColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (pill.isActive) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

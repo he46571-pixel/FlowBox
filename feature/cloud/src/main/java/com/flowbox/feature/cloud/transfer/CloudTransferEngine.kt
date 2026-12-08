@@ -17,6 +17,40 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+internal class TransferSpeedTracker(
+    private val alpha: Double = 0.4,
+    private val minSampleIntervalMs: Long = 400L,
+) {
+    private var lastSampleMs: Long = -1L
+    private var lastSampleBytes: Long = 0L
+    private var smoothedBytesPerSec: Double = -1.0
+
+    fun sample(totalTransferred: Long, nowMs: Long): Long {
+        val safeTransferred = totalTransferred.coerceAtLeast(0L)
+        if (lastSampleMs < 0L) {
+            lastSampleMs = nowMs
+            lastSampleBytes = safeTransferred
+            return 0L
+        }
+        val elapsedMs = nowMs - lastSampleMs
+        if (elapsedMs >= minSampleIntervalMs) {
+            val deltaBytes = (safeTransferred - lastSampleBytes).coerceAtLeast(0L)
+            val instantRate = (deltaBytes * 1000.0) / elapsedMs.toDouble()
+            smoothedBytesPerSec = if (smoothedBytesPerSec < 0.0) {
+                instantRate
+            } else {
+                alpha * instantRate + (1.0 - alpha) * smoothedBytesPerSec
+            }
+            if (smoothedBytesPerSec < 512.0 && instantRate <= 0.0) {
+                smoothedBytesPerSec = 0.0
+            }
+            lastSampleMs = nowMs
+            lastSampleBytes = safeTransferred
+        }
+        return smoothedBytesPerSec.takeIf { it >= 0.0 }?.toLong() ?: 0L
+    }
+}
+
 class CloudTransferEngine(
     private val repositories: FlowBoxRepositories,
     private val credentialStore: SecureCredentialStore,
@@ -119,7 +153,7 @@ class CloudTransferEngine(
             if (task.id in cancelledTransferIds) {
                 throw CancellationException("Transfer cancelled: ${task.id}")
             }
-            val running = task.copy(status = CloudTransferStatus.RUNNING, errorMessage = null)
+            val running = task.copy(status = CloudTransferStatus.RUNNING, speedBytesPerSec = 0L, errorMessage = null)
             repositories.cloudTransfers.upsertTransfer(running)
 
             return@withContext when (task.direction) {
@@ -161,8 +195,8 @@ class CloudTransferEngine(
         }
         repositories.cloudTransfers.upsertTransfer(currentTask)
 
-        var lastPersistedBytes = 0L
         var lastPersistedMs = 0L
+        val speedTracker = TransferSpeedTracker()
         val uploadResult = provider.uploadFile(
             account = account,
             credentials = credentials,
@@ -173,12 +207,14 @@ class CloudTransferEngine(
                 throw CancellationException("Upload cancelled: ${task.id}")
             }
             val nowMs = System.currentTimeMillis()
-            if (uploaded == total || uploaded - lastPersistedBytes >= 128 * 1024 || nowMs - lastPersistedMs >= 200L) {
-                lastPersistedBytes = uploaded
+            val effectiveTotal = if (total > 0L) total else expectedSize
+            val speed = speedTracker.sample(uploaded, nowMs)
+            if ((effectiveTotal > 0L && uploaded >= effectiveTotal) || nowMs - lastPersistedMs >= 500L) {
                 lastPersistedMs = nowMs
                 currentTask = currentTask.copy(
                     transferredBytes = uploaded,
-                    totalBytes = if (total > 0L) total else expectedSize,
+                    totalBytes = effectiveTotal,
+                    speedBytesPerSec = speed,
                 )
                 kotlinx.coroutines.runBlocking {
                     if (task.id !in cancelledTransferIds && transferJob?.isActive != false) {
@@ -197,6 +233,7 @@ class CloudTransferEngine(
             if (err is CancellationException) throw err
             val failed = currentTask.copy(
                 status = CloudTransferStatus.FAILED,
+                speedBytesPerSec = 0L,
                 errorMessage = err?.message ?: "Upload failed",
             )
             repositories.cloudTransfers.upsertTransfer(failed)
@@ -241,6 +278,7 @@ class CloudTransferEngine(
                 val completedWithWarning = currentTask.copy(
                     transferredBytes = expectedSize,
                     totalBytes = expectedSize,
+                    speedBytesPerSec = 0L,
                     status = CloudTransferStatus.COMPLETED,
                     errorMessage = "Uploaded and verified, but failed deleting local file",
                 )
@@ -254,6 +292,7 @@ class CloudTransferEngine(
         val completed = currentTask.copy(
             transferredBytes = expectedSize,
             totalBytes = expectedSize,
+            speedBytesPerSec = 0L,
             status = CloudTransferStatus.COMPLETED,
             errorMessage = null,
         )
@@ -274,8 +313,8 @@ class CloudTransferEngine(
         targetFile.parentFile?.mkdirs()
         val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
         var currentTask = task
-        var lastPersistedBytes = 0L
         var lastPersistedMs = 0L
+        val speedTracker = TransferSpeedTracker()
         val downloadResult = try {
             provider.downloadFile(
                 account = account,
@@ -287,12 +326,14 @@ class CloudTransferEngine(
                     throw CancellationException("Download cancelled: ${task.id}")
                 }
                 val nowMs = System.currentTimeMillis()
-                if (downloaded == total || downloaded - lastPersistedBytes >= 256 * 1024 || nowMs - lastPersistedMs >= 350L) {
-                    lastPersistedBytes = downloaded
+                val effectiveTotal = if (total > 0L) total else currentTask.totalBytes
+                val speed = speedTracker.sample(downloaded, nowMs)
+                if ((effectiveTotal > 0L && downloaded >= effectiveTotal) || nowMs - lastPersistedMs >= 500L) {
                     lastPersistedMs = nowMs
                     currentTask = currentTask.copy(
                         transferredBytes = downloaded,
-                        totalBytes = if (total > 0L) total else currentTask.totalBytes,
+                        totalBytes = effectiveTotal,
+                        speedBytesPerSec = speed,
                     )
                     kotlinx.coroutines.runBlocking {
                         if (task.id !in cancelledTransferIds && transferJob?.isActive != false) {
@@ -320,6 +361,7 @@ class CloudTransferEngine(
             partFile.delete()
             val failed = currentTask.copy(
                 status = CloudTransferStatus.FAILED,
+                speedBytesPerSec = 0L,
                 errorMessage = err?.message ?: "Download failed",
             )
             repositories.cloudTransfers.upsertTransfer(failed)
@@ -337,6 +379,7 @@ class CloudTransferEngine(
         val completed = currentTask.copy(
             transferredBytes = finalSize,
             totalBytes = if (currentTask.totalBytes > 0L) currentTask.totalBytes else finalSize,
+            speedBytesPerSec = 0L,
             status = CloudTransferStatus.COMPLETED,
             errorMessage = null,
         )

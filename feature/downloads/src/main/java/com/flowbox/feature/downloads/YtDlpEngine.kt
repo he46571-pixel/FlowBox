@@ -18,12 +18,17 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -72,6 +77,130 @@ internal data class YtDlpExtractionPlan(
     val useRemoteEjs: Boolean = false,
 )
 
+internal data class YtDlpUpdateOutcome(
+    val version: String,
+    val updated: Boolean,
+)
+
+/**
+ * Coordinates single-flight yt-dlp core updates for startup checks, manual updates, and
+ * one-shot retry after extraction/download failure while staying non-blocking when offline.
+ */
+internal class YtDlpAutoUpdateCoordinator(
+    private val settingsRepository: SettingsRepository,
+    private val isNetworkAvailable: () -> Boolean,
+    private val performUpdate: suspend () -> YtDlpUpdateOutcome,
+    private val shouldSkipErrorRetry: (Throwable) -> Boolean = { false },
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val cooldownMillis: Long = 5 * 60_000L,
+    private val startupTimeoutMillis: Long = 20_000L,
+    private val retryTimeoutMillis: Long = 15_000L,
+    private val manualTimeoutMillis: Long = 45_000L,
+) {
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLock = Any()
+
+    @Volatile
+    private var inFlightUpdate: CompletableDeferred<Result<YtDlpUpdateOutcome>>? = null
+
+    @Volatile
+    private var updateGeneration: Int = 0
+
+    @Volatile
+    private var lastUpdateCheckMillis: Long = 0L
+
+    fun currentGeneration(): Int = updateGeneration
+
+    suspend fun autoUpdateIfEnabled(): Result<String> = withContext(Dispatchers.IO) {
+        val enabled = runCatching { settingsRepository.getSettings().autoUpdateYtDlp }.getOrDefault(true)
+        if (!enabled) return@withContext Result.success("disabled")
+        if (!isNetworkAvailable()) return@withContext Result.success("offline")
+        val now = clockMillis()
+        if (lastUpdateCheckMillis > 0L && (now - lastUpdateCheckMillis) < cooldownMillis) {
+            return@withContext Result.success("cooldown")
+        }
+        val outcomeResult = withTimeoutOrNull(startupTimeoutMillis) {
+            startOrJoinUpdate().await()
+        } ?: return@withContext Result.failure(IllegalStateException("yt-dlp 背景更新逾時"))
+        outcomeResult.map { it.version }
+    }
+
+    suspend fun updateManual(): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("目前無網路連線，暫用內建核心繼續運作"))
+        }
+        val outcomeResult = withTimeoutOrNull(manualTimeoutMillis) {
+            startOrJoinUpdate().await()
+        } ?: return@withContext Result.failure(IllegalStateException("更新連線逾時，請稍後再試"))
+        outcomeResult.map { it.version }
+    }
+
+    suspend fun tryAutoUpdateBeforeRetry(
+        generationBefore: Int,
+        error: Throwable,
+    ): Boolean {
+        if (error is CancellationException || shouldSkipErrorRetry(error)) return false
+        val enabled = runCatching { settingsRepository.getSettings().autoUpdateYtDlp }.getOrDefault(true)
+        if (!enabled) return false
+        if (!isNetworkAvailable()) return false
+        if (updateGeneration > generationBefore) return true
+
+        val existingInFlight = synchronized(inFlightLock) { inFlightUpdate }
+        if (existingInFlight == null &&
+            lastUpdateCheckMillis > 0L &&
+            (clockMillis() - lastUpdateCheckMillis) < cooldownMillis
+        ) {
+            return false
+        }
+
+        val outcome = withTimeoutOrNull(retryTimeoutMillis) {
+            startOrJoinUpdate().await()
+        }?.getOrNull()
+        return (outcome?.updated == true) || (updateGeneration > generationBefore)
+    }
+
+    suspend fun <T> runWithAutoUpdateRetry(block: suspend () -> Result<T>): Result<T> {
+        val genBefore = currentGeneration()
+        val firstResult = block()
+        val firstErr = firstResult.exceptionOrNull() ?: return firstResult
+        if (firstErr is CancellationException) throw firstErr
+        if (!tryAutoUpdateBeforeRetry(genBefore, firstErr)) {
+            return firstResult
+        }
+        return block()
+    }
+
+    private fun startOrJoinUpdate(): CompletableDeferred<Result<YtDlpUpdateOutcome>> {
+        synchronized(inFlightLock) {
+            val active = inFlightUpdate
+            if (active != null && active.isActive) {
+                return active
+            }
+            val created = CompletableDeferred<Result<YtDlpUpdateOutcome>>()
+            inFlightUpdate = created
+            updateScope.launch {
+                val result = runCatching {
+                    val outcome = performUpdate()
+                    val now = clockMillis()
+                    lastUpdateCheckMillis = now
+                    if (outcome.updated) {
+                        updateGeneration += 1
+                    }
+                    settingsRepository.updateYtDlpVersion(outcome.version, now)
+                    outcome
+                }
+                synchronized(inFlightLock) {
+                    if (inFlightUpdate === created) {
+                        inFlightUpdate = null
+                    }
+                }
+                created.complete(result)
+            }
+            return created
+        }
+    }
+}
+
 class YtDlpEngine internal constructor(
     private val context: Context,
     private val cookieRepository: CookieRepository,
@@ -92,6 +221,9 @@ class YtDlpEngine internal constructor(
                 .putString(KEY_FASTEST_YOUTUBE_CLIENT, clientKey)
                 .apply()
         }
+    },
+    private val isNetworkAvailableProvider: () -> Boolean = {
+        NetworkGuard.isNetworkAvailable(context.applicationContext)
     },
 ) {
     constructor(
@@ -125,6 +257,27 @@ class YtDlpEngine internal constructor(
     private var aria2cInitialized = false
 
     private val activeProcesses = ConcurrentHashMap<String, ActiveProcessEntry>()
+
+    private val autoUpdater = YtDlpAutoUpdateCoordinator(
+        settingsRepository = settingsRepository,
+        isNetworkAvailable = isNetworkAvailableProvider,
+        performUpdate = {
+            ensureInitialized().getOrThrow()
+            val status = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel._NIGHTLY)
+            }.getOrElse {
+                YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel._STABLE)
+            }
+            val version = YoutubeDL.getInstance().version(appContext).orEmpty().ifBlank { "updated" }
+            YtDlpUpdateOutcome(
+                version = version,
+                updated = status == YoutubeDL.UpdateStatus.DONE,
+            )
+        },
+        shouldSkipErrorRetry = { err ->
+            err is WifiOnlyPausedException || isExplicitRateLimit429(collectErrorMessages(err))
+        },
+    )
 
     suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
         if (initialized) return@withContext Result.success(Unit)
@@ -166,23 +319,9 @@ class YtDlpEngine internal constructor(
                     preferredClient = cachedClient,
                 )
 
-                if (SourceClassifier.isPlaylistUrl(safeUrl)) {
-                    val playlistResult = analyzePlaylistWithFallback(safeUrl, cookieBundle, plans, customHeaders)
-                    val info = playlistResult.getOrNull()
-                    if (info != null && (info.isPlaylist || !SourceClassifier.hasVideoAndPlaylistParams(safeUrl))) {
-                        return@withContext playlistResult
-                    }
-                    // For watch?v=...&list=... that yielded <=1 playlist entry, fall back to single-video extraction.
-                    val singleUrl = if (SourceClassifier.hasVideoAndPlaylistParams(safeUrl)) {
-                        SourceClassifier.stripListParameter(safeUrl)
-                    } else {
-                        safeUrl
-                    }
-                    val singleResult = analyzeSingleVideoWithFallback(singleUrl, cookieBundle, plans, customHeaders)
-                    return@withContext if (singleResult.isSuccess) singleResult else playlistResult
+                autoUpdater.runWithAutoUpdateRetry {
+                    executeAnalyzeOnce(safeUrl, cookieBundle, plans, customHeaders)
                 }
-
-                analyzeSingleVideoWithFallback(safeUrl, cookieBundle, plans, customHeaders)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -191,6 +330,31 @@ class YtDlpEngine internal constructor(
                 cookieBundle.netscapeFile?.delete()
             }
         }
+
+    private fun executeAnalyzeOnce(
+        safeUrl: String,
+        cookieBundle: ResolvedCookieBundle,
+        plans: List<YtDlpExtractionPlan>,
+        customHeaders: Map<String, String>,
+    ): Result<MediaInfo> {
+        if (SourceClassifier.isPlaylistUrl(safeUrl)) {
+            val playlistResult = analyzePlaylistWithFallback(safeUrl, cookieBundle, plans, customHeaders)
+            val info = playlistResult.getOrNull()
+            if (info != null && (info.isPlaylist || !SourceClassifier.hasVideoAndPlaylistParams(safeUrl))) {
+                return playlistResult
+            }
+            // For watch?v=...&list=... that yielded <=1 playlist entry, fall back to single-video extraction.
+            val singleUrl = if (SourceClassifier.hasVideoAndPlaylistParams(safeUrl)) {
+                SourceClassifier.stripListParameter(safeUrl)
+            } else {
+                safeUrl
+            }
+            val singleResult = analyzeSingleVideoWithFallback(singleUrl, cookieBundle, plans, customHeaders)
+            return if (singleResult.isSuccess) singleResult else playlistResult
+        }
+
+        return analyzeSingleVideoWithFallback(safeUrl, cookieBundle, plans, customHeaders)
+    }
 
     suspend fun resolvePlayableStream(
         url: String,
@@ -219,39 +383,9 @@ class YtDlpEngine internal constructor(
                 hasCookies = hasCookies,
                 preferredClient = cachedClient,
             )
-            var lastError: Throwable? = null
-            for ((idx, plan) in plans.withIndex()) {
-                val request = YoutubeDLRequest(listOf("--", safeUrl)).apply {
-                    addOption("--no-playlist")
-                    addOption("--format", "best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best[acodec!=none]/best")
-                    applyCommonYtDlpOptions(this, plan, cookieBundle)
-                }
-                try {
-                    val info = YoutubeDL.getInstance().getInfo(request)
-                    val resolved = selectPlayableStreamResolution(
-                        info = info,
-                        sourceUrl = safeUrl,
-                        cookieHeader = cookieBundle.cookieHeader,
-                    )
-                    if (resolved != null) {
-                        if (SourceClassifier.isYouTubeUrl(safeUrl)) {
-                            preferredClientWriter(plan.playerClient ?: DEFAULT_CLIENT_TOKEN)
-                        }
-                        return@withContext Result.success(resolved)
-                    }
-                    lastError = IllegalStateException("找不到可播放的串流位址")
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    lastError = t
-                    val rawMessages = collectErrorMessages(t)
-                    if (!shouldFallbackForError(rawMessages) || idx == plans.lastIndex) {
-                        return@withContext Result.failure(IllegalStateException(extractFriendlyYtDlpError(t), t))
-                    }
-                }
+            autoUpdater.runWithAutoUpdateRetry {
+                resolvePlayableStreamOnce(safeUrl, cookieBundle, plans)
             }
-            val err = lastError ?: IllegalStateException("無法解析播放串流")
-            Result.failure(IllegalStateException(extractFriendlyYtDlpError(err), err))
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -259,6 +393,46 @@ class YtDlpEngine internal constructor(
         } finally {
             cookieBundle.netscapeFile?.delete()
         }
+    }
+
+    private fun resolvePlayableStreamOnce(
+        safeUrl: String,
+        cookieBundle: ResolvedCookieBundle,
+        plans: List<YtDlpExtractionPlan>,
+    ): Result<PlayableStreamResolution> {
+        var lastError: Throwable? = null
+        for ((idx, plan) in plans.withIndex()) {
+            val request = YoutubeDLRequest(listOf("--", safeUrl)).apply {
+                addOption("--no-playlist")
+                addOption("--format", "best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best[acodec!=none]/best")
+                applyCommonYtDlpOptions(this, plan, cookieBundle)
+            }
+            try {
+                val info = YoutubeDL.getInstance().getInfo(request)
+                val resolved = selectPlayableStreamResolution(
+                    info = info,
+                    sourceUrl = safeUrl,
+                    cookieHeader = cookieBundle.cookieHeader,
+                )
+                if (resolved != null) {
+                    if (SourceClassifier.isYouTubeUrl(safeUrl)) {
+                        preferredClientWriter(plan.playerClient ?: DEFAULT_CLIENT_TOKEN)
+                    }
+                    return Result.success(resolved)
+                }
+                lastError = IllegalStateException("找不到可播放的串流位址")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                val rawMessages = collectErrorMessages(t)
+                if (!shouldFallbackForError(rawMessages) || idx == plans.lastIndex) {
+                    return Result.failure(IllegalStateException(extractFriendlyYtDlpError(t), t))
+                }
+            }
+        }
+        val err = lastError ?: IllegalStateException("無法解析播放串流")
+        return Result.failure(IllegalStateException(extractFriendlyYtDlpError(err), err))
     }
 
     suspend fun download(
@@ -317,194 +491,205 @@ class YtDlpEngine internal constructor(
                 hasCookies = hasCookies,
                 preferredClient = cachedClient,
             )
-            var lastError: Throwable? = null
-            var attemptCounter = 0
 
-            for ((planIdx, plan) in plans.withIndex()) {
-                var innerRetries = 0
-                while (innerRetries < MAX_NON_FATAL_RETRIES_PER_PLAN) {
-                    if (!currentCoroutineContext().isActive) {
-                        throw CancellationException("Download cancelled")
-                    }
-                    if (pausedForWifi.get()) {
-                        throw WifiOnlyPausedException()
-                    }
+            suspend fun runDownloadAttempt(): Result<File> {
+                var attemptAllowSubtitles = allowSubtitles
+                var attemptAllowThumbnail = allowThumbnail
+                var attemptAllowMetadata = allowMetadata
+                var attemptAllowAria2c = allowAria2c
+                var attemptMergeContainerOverride = mergeContainerOverride
+                var lastError: Throwable? = null
+                var attemptCounter = 0
 
-                    attemptCounter++
-                    val attemptProcessId = "ytdlp_${taskId}_${attemptCounter}_${UUID.randomUUID().toString().take(6)}"
-                    activeProcesses[taskId] = ActiveProcessEntry(attemptProcessId, workDir.name)
+                for ((planIdx, plan) in plans.withIndex()) {
+                    var innerRetries = 0
+                    while (innerRetries < MAX_NON_FATAL_RETRIES_PER_PLAN) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw CancellationException("Download cancelled")
+                        }
+                        if (pausedForWifi.get()) {
+                            throw WifiOnlyPausedException()
+                        }
 
-                    val markerFileSetBefore = workDir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
-                    val outputTemplate = buildOutputTemplate(workDir, request.title)
-                    val ytRequest = buildDownloadYtRequest(
-                        safeUrl = safeUrl,
-                        outputTemplate = outputTemplate,
-                        formatSelector = safeFormatSelector,
-                        audioOnly = format.audioOnly,
-                        container = container,
-                        mergeContainer = mergeContainerOverride,
-                        safeConcurrentFragments = safeConcurrentFrags,
-                        useAria2c = allowAria2c,
-                        aria2Threads = aria2Threads,
-                        speedLimitKbps = speedLimitKbps,
-                        allowSubtitles = allowSubtitles,
-                        safeSubLang = safeSubLang,
-                        allowThumbnail = allowThumbnail,
-                        allowMetadata = allowMetadata,
-                        plan = plan,
-                        cookieBundle = cookieBundle,
-                        customHeaders = request.customHeaders,
-                    )
+                        attemptCounter++
+                        val attemptProcessId = "ytdlp_${taskId}_${attemptCounter}_${UUID.randomUUID().toString().take(6)}"
+                        activeProcesses[taskId] = ActiveProcessEntry(attemptProcessId, workDir.name)
+                        workDir.mkdirs()
 
-                    var lastEmittedMs = 0L
-                    var capturedDestPath: String? = null
-                    var estimatedTotalBytes = format.estimatedBytes ?: 0L
-                    var mergingEmitted = false
-                    val speedSmoother = DownloadSpeedSmoother()
+                        val markerFileSetBefore = workDir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
+                        val outputTemplate = buildOutputTemplate(workDir, request.title)
+                        val ytRequest = buildDownloadYtRequest(
+                            safeUrl = safeUrl,
+                            outputTemplate = outputTemplate,
+                            formatSelector = safeFormatSelector,
+                            audioOnly = format.audioOnly,
+                            container = container,
+                            mergeContainer = attemptMergeContainerOverride,
+                            safeConcurrentFragments = safeConcurrentFrags,
+                            useAria2c = attemptAllowAria2c,
+                            aria2Threads = aria2Threads,
+                            speedLimitKbps = speedLimitKbps,
+                            allowSubtitles = attemptAllowSubtitles,
+                            safeSubLang = safeSubLang,
+                            allowThumbnail = attemptAllowThumbnail,
+                            allowMetadata = attemptAllowMetadata,
+                            plan = plan,
+                            cookieBundle = cookieBundle,
+                            customHeaders = request.customHeaders,
+                        )
 
-                    val attemptOutcome = try {
-                        val response = YoutubeDL.getInstance().execute(ytRequest, attemptProcessId) { progress, etaSeconds, line ->
-                            if (pausedForWifi.get()) return@execute
-                            val lineText = line.orEmpty()
-                            parseDestinationPath(lineText)?.let { path -> capturedDestPath = path }
-                            val parsedTotal = parseTotalBytes(lineText)
-                            if (parsedTotal > 0L) estimatedTotalBytes = parsedTotal
-                            val parsedSpeed = parseSpeedBytesPerSec(lineText)
-                            val lineIsMerging = isMergingLine(lineText)
-                            val enteredMerging = lineIsMerging && !mergingEmitted
-                            if (lineIsMerging) mergingEmitted = true
+                        var lastEmittedMs = 0L
+                        var capturedDestPath: String? = null
+                        var estimatedTotalBytes = format.estimatedBytes ?: 0L
+                        var mergingEmitted = false
+                        val speedSmoother = DownloadSpeedSmoother()
 
-                            val parsedAria2Progress = parseAria2ProgressFraction(lineText)
-                            val normalizedProgress = when {
-                                progress >= 0f -> (progress / 100f).coerceIn(0f, 1f)
-                                parsedAria2Progress != null -> parsedAria2Progress
-                                else -> 0f
-                            }
-                            val effectiveProgress = if (mergingEmitted) maxOf(normalizedProgress, 0.99f) else normalizedProgress
-                            val progressBytes = if (estimatedTotalBytes > 0L) {
-                                (estimatedTotalBytes * effectiveProgress).toLong()
-                            } else {
-                                0L
-                            }
-                            val downloaded = if (progressBytes > 0L) {
-                                progressBytes
-                            } else {
-                                workDir.listFiles()?.sumOf { f -> if (f.isFile) f.length() else 0L } ?: 0L
-                            }
-                            val now = System.currentTimeMillis()
-                            if (enteredMerging || now - lastEmittedMs >= 1_000L || progress >= 99.5f) {
-                                lastEmittedMs = now
-                                val smoothedSpeed = if (mergingEmitted) 0L else speedSmoother.update(parsedSpeed)
-                                val smoothedEta = if (mergingEmitted) {
-                                    null
-                                } else if (smoothedSpeed > 0L && estimatedTotalBytes > downloaded) {
-                                    (estimatedTotalBytes - downloaded) / smoothedSpeed
+                        val attemptOutcome = try {
+                            val response = YoutubeDL.getInstance().execute(ytRequest, attemptProcessId) { progress, etaSeconds, line ->
+                                if (pausedForWifi.get()) return@execute
+                                val lineText = line.orEmpty()
+                                parseDestinationPath(lineText)?.let { path -> capturedDestPath = path }
+                                val parsedTotal = parseTotalBytes(lineText)
+                                if (parsedTotal > 0L) estimatedTotalBytes = parsedTotal
+                                val parsedSpeed = parseSpeedBytesPerSec(lineText)
+                                val lineIsMerging = isMergingLine(lineText)
+                                val enteredMerging = lineIsMerging && !mergingEmitted
+                                if (lineIsMerging) mergingEmitted = true
+
+                                val parsedAria2Progress = parseAria2ProgressFraction(lineText)
+                                val normalizedProgress = when {
+                                    progress >= 0f -> (progress / 100f).coerceIn(0f, 1f)
+                                    parsedAria2Progress != null -> parsedAria2Progress
+                                    else -> 0f
+                                }
+                                val effectiveProgress = if (mergingEmitted) maxOf(normalizedProgress, 0.99f) else normalizedProgress
+                                val progressBytes = if (estimatedTotalBytes > 0L) {
+                                    (estimatedTotalBytes * effectiveProgress).toLong()
                                 } else {
-                                    etaSeconds.takeIf { it >= 0L }
+                                    0L
                                 }
-                                kotlinx.coroutines.runBlocking {
-                                    val settings = settingsRepository.getSettings()
-                                    if (NetworkGuard.shouldPauseForWifiOnly(appContext, settings)) {
-                                        if (pausedForWifi.compareAndSet(false, true)) {
-                                            cancelOrPause(taskId)
-                                        }
-                                        return@runBlocking
+                                val downloaded = if (progressBytes > 0L) {
+                                    progressBytes
+                                } else {
+                                    workDir.listFiles()?.sumOf { f -> if (f.isFile) f.length() else 0L } ?: 0L
+                                }
+                                val now = System.currentTimeMillis()
+                                if (enteredMerging || now - lastEmittedMs >= 1_000L || progress >= 99.5f) {
+                                    lastEmittedMs = now
+                                    val smoothedSpeed = if (mergingEmitted) 0L else speedSmoother.update(parsedSpeed)
+                                    val smoothedEta = if (mergingEmitted) {
+                                        null
+                                    } else if (smoothedSpeed > 0L && estimatedTotalBytes > downloaded) {
+                                        (estimatedTotalBytes - downloaded) / smoothedSpeed
+                                    } else {
+                                        etaSeconds.takeIf { it >= 0L }
                                     }
-                                    onProgress(
-                                        EngineProgressSnapshot(
-                                            progress = effectiveProgress,
-                                            downloadedBytes = downloaded,
-                                            totalBytes = estimatedTotalBytes,
-                                            speedBytesPerSec = smoothedSpeed,
-                                            etaSeconds = smoothedEta,
-                                            outputPath = capturedDestPath,
-                                            isMerging = mergingEmitted,
-                                        ),
-                                    )
+                                    kotlinx.coroutines.runBlocking {
+                                        val settings = settingsRepository.getSettings()
+                                        if (NetworkGuard.shouldPauseForWifiOnly(appContext, settings)) {
+                                            if (pausedForWifi.compareAndSet(false, true)) {
+                                                cancelOrPause(taskId)
+                                            }
+                                            return@runBlocking
+                                        }
+                                        onProgress(
+                                            EngineProgressSnapshot(
+                                                progress = effectiveProgress,
+                                                downloadedBytes = downloaded,
+                                                totalBytes = estimatedTotalBytes,
+                                                speedBytesPerSec = smoothedSpeed,
+                                                etaSeconds = smoothedEta,
+                                                outputPath = capturedDestPath,
+                                                isMerging = mergingEmitted,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
+
+                            if (pausedForWifi.get()) {
+                                throw WifiOnlyPausedException()
+                            }
+
+                            val producedFile = resolveFinalOutputFile(
+                                outputDirectory = workDir,
+                                capturedDestPath = capturedDestPath,
+                                expectedExt = attemptMergeContainerOverride ?: container,
+                                previousFiles = markerFileSetBefore,
+                                stdout = response.out,
+                            ) ?: throw IllegalStateException("yt-dlp 下載完成但找不到輸出檔案")
+
+                            val finalFile = moveOutputToTargetDir(producedFile, outputDirectory)
+                            workDir.deleteRecursively()
+                            if (SourceClassifier.isYouTubeUrl(safeUrl)) {
+                                preferredClientWriter(plan.playerClient ?: DEFAULT_CLIENT_TOKEN)
+                            }
+                            return Result.success(finalFile)
+                        } catch (ce: CancellationException) {
+                            cancelOrPause(taskId)
+                            throw ce
+                        } catch (wifi: WifiOnlyPausedException) {
+                            throw wifi
+                        } catch (canceled: YoutubeDL.CanceledException) {
+                            if (pausedForWifi.get()) {
+                                throw WifiOnlyPausedException()
+                            }
+                            throw CancellationException("yt-dlp task cancelled", canceled)
+                        } catch (t: Throwable) {
+                            if (pausedForWifi.get()) {
+                                throw WifiOnlyPausedException()
+                            }
+                            t
                         }
 
-                        if (pausedForWifi.get()) {
-                            throw WifiOnlyPausedException()
-                        }
+                        lastError = attemptOutcome
+                        val rawMessages = collectErrorMessages(attemptOutcome)
 
-                        val producedFile = resolveFinalOutputFile(
-                            outputDirectory = workDir,
-                            capturedDestPath = capturedDestPath,
-                            expectedExt = mergeContainerOverride ?: container,
-                            previousFiles = markerFileSetBefore,
-                            stdout = response.out,
-                        ) ?: throw IllegalStateException("yt-dlp 下載完成但找不到輸出檔案")
-
-                        val finalFile = moveOutputToTargetDir(producedFile, outputDirectory)
-                        workDir.deleteRecursively()
-                        if (SourceClassifier.isYouTubeUrl(safeUrl)) {
-                            preferredClientWriter(plan.playerClient ?: DEFAULT_CLIENT_TOKEN)
-                        }
-                        return@withContext Result.success(finalFile)
-                    } catch (ce: CancellationException) {
-                        cancelOrPause(taskId)
-                        throw ce
-                    } catch (wifi: WifiOnlyPausedException) {
-                        throw wifi
-                    } catch (canceled: YoutubeDL.CanceledException) {
-                        if (pausedForWifi.get()) {
-                            throw WifiOnlyPausedException()
-                        }
-                        throw CancellationException("yt-dlp task cancelled", canceled)
-                    } catch (t: Throwable) {
-                        if (pausedForWifi.get()) {
-                            throw WifiOnlyPausedException()
-                        }
-                        t
-                    }
-
-                    lastError = attemptOutcome
-                    val rawMessages = collectErrorMessages(attemptOutcome)
-
-                    when {
-                        allowAria2c && isAria2cError(rawMessages) -> {
-                            allowAria2c = false
-                            innerRetries++
-                        }
-                        allowSubtitles && isSubtitleError(rawMessages) -> {
-                            allowSubtitles = false
-                            innerRetries++
-                        }
-                        allowThumbnail && isThumbnailOrEmbedError(rawMessages) -> {
-                            allowThumbnail = false
-                            innerRetries++
-                        }
-                        allowMetadata && isThumbnailOrEmbedError(rawMessages) -> {
-                            allowMetadata = false
-                            innerRetries++
-                        }
-                        !format.audioOnly && mergeContainerOverride == "mp4" && isContainerMuxError(rawMessages) -> {
-                            mergeContainerOverride = "mkv"
-                            innerRetries++
-                        }
-                        allowSubtitles && isContainerMuxError(rawMessages) -> {
-                            allowSubtitles = false
-                            innerRetries++
-                        }
-                        allowThumbnail && isContainerMuxError(rawMessages) -> {
-                            allowThumbnail = false
-                            innerRetries++
-                        }
-                        shouldFallbackForError(rawMessages) && planIdx < plans.lastIndex -> {
-                            break
-                        }
-                        else -> {
-                            val friendly = extractFriendlyYtDlpError(attemptOutcome)
-                            return@withContext Result.failure(IllegalStateException(friendly, attemptOutcome))
+                        when {
+                            attemptAllowAria2c && isAria2cError(rawMessages) -> {
+                                attemptAllowAria2c = false
+                                innerRetries++
+                            }
+                            attemptAllowSubtitles && isSubtitleError(rawMessages) -> {
+                                attemptAllowSubtitles = false
+                                innerRetries++
+                            }
+                            attemptAllowThumbnail && isThumbnailOrEmbedError(rawMessages) -> {
+                                attemptAllowThumbnail = false
+                                innerRetries++
+                            }
+                            attemptAllowMetadata && isThumbnailOrEmbedError(rawMessages) -> {
+                                attemptAllowMetadata = false
+                                innerRetries++
+                            }
+                            !format.audioOnly && attemptMergeContainerOverride == "mp4" && isContainerMuxError(rawMessages) -> {
+                                attemptMergeContainerOverride = "mkv"
+                                innerRetries++
+                            }
+                            attemptAllowSubtitles && isContainerMuxError(rawMessages) -> {
+                                attemptAllowSubtitles = false
+                                innerRetries++
+                            }
+                            attemptAllowThumbnail && isContainerMuxError(rawMessages) -> {
+                                attemptAllowThumbnail = false
+                                innerRetries++
+                            }
+                            shouldFallbackForError(rawMessages) && planIdx < plans.lastIndex -> {
+                                break
+                            }
+                            else -> {
+                                val friendly = extractFriendlyYtDlpError(attemptOutcome)
+                                return Result.failure(IllegalStateException(friendly, attemptOutcome))
+                            }
                         }
                     }
                 }
+
+                val finalErr = lastError ?: IllegalStateException("yt-dlp 下載失敗")
+                return Result.failure(IllegalStateException(extractFriendlyYtDlpError(finalErr), finalErr))
             }
 
-            val finalErr = lastError ?: IllegalStateException("yt-dlp 下載失敗")
-            Result.failure(IllegalStateException(extractFriendlyYtDlpError(finalErr), finalErr))
+            autoUpdater.runWithAutoUpdateRetry { runDownloadAttempt() }
         } catch (ce: CancellationException) {
             cancelOrPause(taskId)
             throw ce
@@ -533,23 +718,9 @@ class YtDlpEngine internal constructor(
         return stopped
     }
 
-    suspend fun updateYtDlp(): Result<String> = withContext(Dispatchers.IO) {
-        ensureInitialized().getOrElse { return@withContext Result.failure(it) }
-        runCatching {
-            val status = runCatching {
-                YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel._NIGHTLY)
-            }.getOrElse {
-                YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel._STABLE)
-            }
-            val version = YoutubeDL.getInstance().version(appContext).orEmpty().ifBlank { "updated" }
-            settingsRepository.updateYtDlpVersion(version, System.currentTimeMillis())
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE -> version
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> version
-                null -> version
-            }
-        }
-    }
+    suspend fun updateYtDlp(): Result<String> = autoUpdater.updateManual()
+
+    suspend fun autoUpdateIfEnabled(): Result<String> = autoUpdater.autoUpdateIfEnabled()
 
     private fun analyzeSingleVideoWithFallback(
         safeUrl: String,
@@ -1264,6 +1435,13 @@ class YtDlpEngine internal constructor(
                     }
                 }
             }
+        }
+
+        internal fun isExplicitRateLimit429(errorMessage: String): Boolean {
+            val lower = errorMessage.lowercase(Locale.ROOT)
+            return "http error 429" in lower ||
+                "429: too many requests" in lower ||
+                "too many requests" in lower
         }
 
         internal fun isRateLimitOrBotError(errorMessage: String): Boolean {

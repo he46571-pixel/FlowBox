@@ -1,12 +1,16 @@
 package com.flowbox.feature.cloud.provider
 
 import com.flowbox.core.data.RemoteCredentials
+import com.flowbox.core.model.CloudSortField
 import com.flowbox.core.model.RemoteAccount
 import com.flowbox.core.model.RemoteFileItem
 import com.flowbox.core.model.RemoteProtocol
+import com.flowbox.core.model.SortDirection
+import com.flowbox.feature.cloud.RemoteEpisodeHelper
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
+import java.util.Locale
 
 data class StorageQuota(
     val totalBytes: Long,
@@ -256,4 +260,42 @@ object CloudPathUtils {
     private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "m2ts", "flv", "wmv", "3gp")
     private val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa")
     private val STREAMABLE_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
+}
+
+object CloudFileSorter {
+    fun sort(
+        items: List<RemoteFileItem>,
+        field: CloudSortField,
+        direction: SortDirection,
+    ): List<RemoteFileItem> {
+        if (items.size <= 1) return items
+        val comparator = Comparator<RemoteFileItem> { a, b ->
+            if (a.isDirectory != b.isDirectory) {
+                return@Comparator if (a.isDirectory) -1 else 1
+            }
+            val rawComparison = when (field) {
+                CloudSortField.NAME -> RemoteEpisodeHelper.naturalCompare(a.name, b.name)
+                CloudSortField.MODIFIED_DATE -> a.lastModifiedMillis.compareTo(b.lastModifiedMillis)
+                CloudSortField.SIZE -> a.sizeBytes.compareTo(b.sizeBytes)
+                CloudSortField.CREATED_DATE -> {
+                    val aCreated = a.createdAtMillis.takeIf { it > 0L } ?: a.lastModifiedMillis
+                    val bCreated = b.createdAtMillis.takeIf { it > 0L } ?: b.lastModifiedMillis
+                    aCreated.compareTo(bCreated)
+                }
+                CloudSortField.TYPE -> {
+                    val aType = if (a.isDirectory) "" else fileTypeKey(a)
+                    val bType = if (b.isDirectory) "" else fileTypeKey(b)
+                    RemoteEpisodeHelper.naturalCompare(aType, bType)
+                }
+            }
+            val directed = if (direction == SortDirection.DESCENDING) -rawComparison else rawComparison
+            if (directed != 0) directed else RemoteEpisodeHelper.naturalCompare(a.name, b.name)
+        }
+        return items.sortedWith(comparator)
+    }
+
+    private fun fileTypeKey(item: RemoteFileItem): String {
+        val ext = item.name.substringAfterLast('.', "").trim().lowercase(Locale.ROOT)
+        return ext.ifEmpty { item.mimeType.orEmpty().lowercase(Locale.ROOT) }
+    }
 }

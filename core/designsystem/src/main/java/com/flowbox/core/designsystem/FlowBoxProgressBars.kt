@@ -9,11 +9,23 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,8 +38,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flowbox.core.model.ProgressBarStyle
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -43,12 +61,33 @@ fun ProgressBarStyle.displayLabel(): String = when (this) {
     ProgressBarStyle.SOFT_PULSE -> "柔霧脈衝條"
 }
 
+fun formatTransferSpeed(bytesPerSec: Long): String {
+    if (bytesPerSec <= 0L) return "0 B/s"
+    val kb = bytesPerSec / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB/s", kb.coerceAtLeast(1.0))
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB/s", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB/s", gb)
+}
+
+fun formatTransferSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
+}
+
 @Composable
 fun FlowBoxDynamicProgressBar(
     progress: Float,
     style: ProgressBarStyle,
     modifier: Modifier = Modifier,
     isActive: Boolean = true,
+    barHeight: Dp? = null,
 ) {
     val colors = LocalFlowBoxColors.current
     val targetProgress = clampProgress(progress)
@@ -87,7 +126,7 @@ fun FlowBoxDynamicProgressBar(
         label = "pulse_factor",
     )
 
-    val defaultHeight = when (style) {
+    val defaultHeight = barHeight ?: when (style) {
         ProgressBarStyle.LIQUID_WAVE -> 12.dp
         ProgressBarStyle.SHIMMER_FLOW,
         ProgressBarStyle.SOFT_PULSE,
@@ -351,4 +390,122 @@ private fun DrawScope.drawSoftPulse(
         radius = size.height * 0.22f,
         center = dotCenter,
     )
+}
+
+/**
+ * 雲端傳輸進度條（含即時速度與進度疊加晶片）：
+ * - 左側顯示百分比與已傳輸量（例如 `25% · 452.0 MB`）；
+ * - 右側顯示即時速度（例如 `1.2 MB/s`），在暫停／排隊／完成時隱藏；
+ * - 空間不足或大字體時優先保留「百分比」與「速度」，將已傳輸量放到第二行；
+ * - 使用主題 `surfaceElevated` 半透明膠囊襯底與 `onBackground`／`primary` 文字，確保四種配色皆清晰可讀。
+ */
+@Composable
+fun FlowBoxTransferProgressBarWithTelemetry(
+    progress: Float,
+    style: ProgressBarStyle,
+    isActive: Boolean,
+    transferredBytes: Long,
+    totalBytes: Long,
+    speedBytesPerSec: Long,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalFlowBoxColors.current
+    val clampedProgress = clampProgress(progress)
+    val percentText = "${(clampedProgress * 100).toInt()}%"
+    val transferredText = if (transferredBytes > 0L) formatTransferSize(transferredBytes) else null
+    val totalText = if (totalBytes > 0L) formatTransferSize(totalBytes) else null
+    val leftFullText = when {
+        totalBytes > 0L && transferredText != null -> "$percentText · $transferredText"
+        transferredText != null -> transferredText
+        else -> percentText
+    }
+    val speedText = if (isActive && speedBytesPerSec > 0L) formatTransferSpeed(speedBytesPerSec) else null
+    val fontScale = LocalDensity.current.fontScale
+    val barHeight = (23f * fontScale.coerceIn(1f, 1.45f)).dp
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val effectiveWidthDp = maxWidth.value / fontScale.coerceAtLeast(1f)
+        val showFullLeftOnBar = effectiveWidthDp >= 215f || speedText == null || transferredText == null
+        val leftLabel = if (showFullLeftOnBar) leftFullText else percentText
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(99.dp)),
+            ) {
+                FlowBoxDynamicProgressBar(
+                    progress = clampedProgress,
+                    style = style,
+                    isActive = isActive,
+                    barHeight = barHeight,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.80f else 0.88f))
+                            .border(0.5.dp, colors.glassBorder, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = leftLabel,
+                            color = colors.onBackground,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (speedText != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.86f else 0.92f))
+                                .border(0.5.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = speedText,
+                                color = colors.primary,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!showFullLeftOnBar && transferredText != null) {
+                val detailLine = if (totalText != null) "$transferredText / $totalText" else transferredText
+                Text(
+                    text = detailLine,
+                    color = colors.onSurfaceMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+    }
 }

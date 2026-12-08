@@ -12,6 +12,7 @@ import com.flowbox.core.data.RemoteCredentials
 import com.flowbox.core.data.di.FlowBoxAppContainer
 import com.flowbox.core.model.AppSettings
 import com.flowbox.core.model.AutoArchiveRule
+import com.flowbox.core.model.CloudSortField
 import com.flowbox.core.model.CloudTransferDirection
 import com.flowbox.core.model.CloudTransferStatus
 import com.flowbox.core.model.CloudTransferTask
@@ -21,7 +22,9 @@ import com.flowbox.core.model.PlaybackSourceType
 import com.flowbox.core.model.RemoteAccount
 import com.flowbox.core.model.RemoteFileItem
 import com.flowbox.core.model.RemoteProtocol
+import com.flowbox.core.model.SortDirection
 import com.flowbox.core.model.SubtitleTrack
+import com.flowbox.feature.cloud.provider.CloudFileSorter
 import com.flowbox.feature.cloud.provider.CloudPathUtils
 import com.flowbox.feature.cloud.provider.DiscoveredSmbHost
 import com.flowbox.feature.cloud.provider.GoogleDriveProvider
@@ -106,7 +109,11 @@ class CloudViewModel(
             accounts = accounts,
             selectedAccountId = resolvedAccountId,
             currentPath = browser.currentPath,
-            files = browser.files,
+            files = CloudFileSorter.sort(
+                items = browser.files,
+                field = settings.cloudSortField,
+                direction = settings.cloudSortDirection,
+            ),
             isLoadingFiles = browser.isLoadingFiles,
             fileError = browser.fileError,
             transfers = transfers,
@@ -860,6 +867,18 @@ class CloudViewModel(
         viewModelScope.launch {
             appContainer.repositories.settings.updateContentViewMode(mode)
         }
+    }
+
+    fun setCloudSort(field: CloudSortField, direction: SortDirection) {
+        viewModelScope.launch {
+            appContainer.repositories.settings.updateSettings {
+                it.copy(cloudSortField = field, cloudSortDirection = direction)
+            }
+        }
+    }
+
+    fun resetCloudSort() {
+        setCloudSort(CloudSortField.NAME, SortDirection.ASCENDING)
     }
 
     fun dismissStatusMessage() {

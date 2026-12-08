@@ -62,6 +62,7 @@ internal interface DownloadTaskRunner {
     fun pause(taskId: String, sourceType: DownloadSourceType)
     fun cancel(taskId: String, sourceType: DownloadSourceType)
     suspend fun updateYtDlp(): Result<String>
+    suspend fun autoUpdateYtDlpIfEnabled(): Result<String> = Result.success("skipped")
     suspend fun postProcessCompletedFile(task: DownloadTask, file: File): String
 }
 
@@ -506,6 +507,8 @@ class FlowBoxDownloadEngineBridge internal constructor(
 
     override suspend fun updateYtDlp(): Result<String> = runner.updateYtDlp()
 
+    override suspend fun autoUpdateYtDlpIfEnabled(): Result<String> = runner.autoUpdateYtDlpIfEnabled()
+
     private fun launchTaskExecution(taskId: String, request: DownloadRequest) {
         activeJobs.remove(taskId)?.cancel()
         startForegroundService()
@@ -860,6 +863,8 @@ internal class AndroidDownloadTaskRunner(
     }
 
     override suspend fun updateYtDlp(): Result<String> = ytDlpEngine.updateYtDlp()
+
+    override suspend fun autoUpdateYtDlpIfEnabled(): Result<String> = ytDlpEngine.autoUpdateIfEnabled()
 
     override suspend fun postProcessCompletedFile(task: DownloadTask, file: File): String {
         val matchingRule = resolveMatchingAutoArchiveRule(task)

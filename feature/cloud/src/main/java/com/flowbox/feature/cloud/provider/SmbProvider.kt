@@ -185,6 +185,7 @@ class SmbProvider(
                             isDirectory = isDir,
                             sizeBytes = if (isDir) 0L else entry.endOfFile,
                             lastModifiedMillis = entry.lastWriteTime?.toEpochMillis() ?: 0L,
+                            createdAtMillis = entry.creationTime?.toEpochMillis() ?: 0L,
                             mimeType = mime,
                             streamable = !isDir && CloudPathUtils.isStreamableMedia(entry.fileName, mime),
                         )
@@ -243,6 +244,7 @@ class SmbProvider(
                             isDirectory = true,
                             sizeBytes = 0L,
                             lastModifiedMillis = info.basicInformation.lastWriteTime?.toEpochMillis() ?: 0L,
+                            createdAtMillis = info.basicInformation.creationTime?.toEpochMillis() ?: 0L,
                             mimeType = "inode/directory",
                             streamable = false,
                         )
@@ -278,6 +280,7 @@ class SmbProvider(
                         isDirectory = isDir,
                         sizeBytes = if (isDir) 0L else info.standardInformation.endOfFile,
                         lastModifiedMillis = info.basicInformation.lastWriteTime?.toEpochMillis() ?: 0L,
+                        createdAtMillis = info.basicInformation.creationTime?.toEpochMillis() ?: 0L,
                         mimeType = mime,
                         streamable = !isDir && CloudPathUtils.isStreamableMedia(name, mime),
                     )
@@ -418,6 +421,7 @@ class SmbProvider(
                     isDirectory = false,
                     sizeBytes = info.standardInformation.endOfFile,
                     lastModifiedMillis = info.basicInformation.lastWriteTime?.toEpochMillis() ?: System.currentTimeMillis(),
+                    createdAtMillis = info.basicInformation.creationTime?.toEpochMillis() ?: 0L,
                     mimeType = mime,
                     streamable = CloudPathUtils.isStreamableMedia(name, mime),
                 )

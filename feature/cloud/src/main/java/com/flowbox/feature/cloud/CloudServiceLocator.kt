@@ -127,6 +127,7 @@ internal object CloudServiceLocator {
                 container.repositories.cloudTransfers.upsertTransfer(
                     task.copy(
                         status = CloudTransferStatus.QUEUED,
+                        speedBytesPerSec = 0L,
                         errorMessage = "等待 Wi-Fi 連線後自動執行",
                     ),
                 )
@@ -190,6 +191,7 @@ internal object CloudServiceLocator {
             container.repositories.cloudTransfers.upsertTransfer(
                 existing.copy(
                     status = CloudTransferStatus.CANCELLED,
+                    speedBytesPerSec = 0L,
                     errorMessage = "使用者已取消",
                 ),
             )

@@ -84,4 +84,12 @@ class FlowBoxDesignSystemTest {
         assertEquals(8, estimateDisplayUnits("緊湊清單"))
         assertEquals(9, estimateDisplayUnits("SMB / NAS"))
     }
+
+    @Test
+    fun `formatTransferSpeed and formatTransferSize format telemetry cleanly`() {
+        assertEquals("0 B/s", formatTransferSpeed(0L))
+        assertEquals("500 KB/s", formatTransferSpeed(500 * 1024L))
+        assertEquals("1.2 MB/s", formatTransferSpeed((1.2 * 1024 * 1024).toLong()))
+        assertEquals("452.0 MB", formatTransferSize(452L * 1024L * 1024L))
+    }
 }

@@ -100,7 +100,7 @@ class GoogleDriveProvider(
             }
             val encodedQuery = urlEncode(query)
             val fields = urlEncode(
-                "nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,shortcutDetails(targetId,targetMimeType))",
+                "nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,thumbnailLink,shortcutDetails(targetId,targetMimeType))",
             )
             val orderBy = urlEncode("folder,name")
             val corporaParam = if (isSharedWithMeView) "" else "&corpora=allDrives"
@@ -136,6 +136,9 @@ class GoogleDriveProvider(
                 val modified = file.modifiedTime?.let {
                     runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
                 } ?: 0L
+                val created = file.createdTime?.let {
+                    runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
+                } ?: 0L
                 val effectiveMime = if (isDir) DRIVE_FOLDER_MIME else (effectiveRawMime ?: CloudPathUtils.inferMimeType(file.name))
                 RemoteFileItem(
                     id = targetId,
@@ -145,6 +148,7 @@ class GoogleDriveProvider(
                     isDirectory = isDir,
                     sizeBytes = size,
                     lastModifiedMillis = modified,
+                    createdAtMillis = created,
                     mimeType = effectiveMime,
                     thumbnailUrl = file.thumbnailLink,
                     streamable = !isDir && CloudPathUtils.isStreamableMedia(file.name, effectiveMime),
@@ -222,7 +226,7 @@ class GoogleDriveProvider(
                 )
             }
             val fileId = resolveFileId(account, credentials, normalized, expectDirectory = false)
-            val fields = urlEncode("id,name,mimeType,size,modifiedTime,thumbnailLink,shortcutDetails(targetId,targetMimeType)")
+            val fields = urlEncode("id,name,mimeType,size,modifiedTime,createdTime,thumbnailLink,shortcutDetails(targetId,targetMimeType)")
             val url = "$apiBaseUrl/files/$fileId?fields=$fields&supportsAllDrives=true"
             val body = executeAuthorizedJsonGet(account, credentials, url)
             val file = json.decodeFromString<DriveFileDto>(body)
@@ -241,6 +245,9 @@ class GoogleDriveProvider(
             val modified = file.modifiedTime?.let {
                 runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
             } ?: 0L
+            val created = file.createdTime?.let {
+                runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
+            } ?: 0L
             RemoteFileItem(
                 id = resolvedId,
                 accountId = account.id,
@@ -249,6 +256,7 @@ class GoogleDriveProvider(
                 isDirectory = isDir,
                 sizeBytes = if (isDir) 0L else (file.size?.toLongOrNull() ?: 0L),
                 lastModifiedMillis = modified,
+                createdAtMillis = created,
                 mimeType = effectiveMime,
                 thumbnailUrl = file.thumbnailLink,
                 streamable = !isDir && CloudPathUtils.isStreamableMedia(file.name, effectiveMime),
@@ -390,6 +398,9 @@ class GoogleDriveProvider(
             val modified = uploadedDto.modifiedTime?.let {
                 runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
             } ?: 0L
+            val created = uploadedDto.createdTime?.let {
+                runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L)
+            } ?: 0L
             RemoteFileItem(
                 id = uploadedDto.id,
                 accountId = account.id,
@@ -398,6 +409,7 @@ class GoogleDriveProvider(
                 isDirectory = false,
                 sizeBytes = uploadedDto.size?.toLongOrNull() ?: totalBytes,
                 lastModifiedMillis = modified,
+                createdAtMillis = created,
                 mimeType = uploadedDto.mimeType ?: mimeType,
                 streamable = CloudPathUtils.isStreamableMedia(uploadedDto.name, uploadedDto.mimeType ?: mimeType),
             )
@@ -987,6 +999,7 @@ class GoogleDriveProvider(
         val mimeType: String? = null,
         val size: String? = null,
         val modifiedTime: String? = null,
+        val createdTime: String? = null,
         val thumbnailLink: String? = null,
         val shortcutDetails: DriveShortcutDetailsDto? = null,
     )

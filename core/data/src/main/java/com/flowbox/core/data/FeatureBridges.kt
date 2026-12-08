@@ -124,6 +124,7 @@ interface DownloadEngineBridge {
     suspend fun resumeTask(taskId: String): Result<Unit>
     suspend fun cancelTask(taskId: String): Result<Unit>
     suspend fun updateYtDlp(): Result<String>
+    suspend fun autoUpdateYtDlpIfEnabled(): Result<String> = Result.success("skipped")
 }
 
 interface RemoteStreamBridge {
